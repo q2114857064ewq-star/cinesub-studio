@@ -1,0 +1,9 @@
+*.cmd text eol=crlf
+*.py text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.png binary
+*.exe binary
+*.gz binary
