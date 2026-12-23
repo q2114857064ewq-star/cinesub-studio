@@ -1,0 +1,30 @@
+# 字幕工坊 · CINESUB STUDIO
+# 本版在 Windows + Python 3.14 环境安装并验证的依赖；支持 NVIDIA GPU 加速，也可回退 CPU。
+# 安装：.venv\Scripts\python.exe -m pip install -r requirements.txt
+anyio==4.16.0
+av==19.1.0
+click==8.5.1
+colorama==0.4.6
+ctranslate2==4.9.4
+faster-whisper==1.2.1
+filelock==4.7.0
+flatbuffers==26.12.11
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.2
+httpcore2==2.18.1
+httpx2==2.18.1
+huggingface_hub==2.8.0
+idna==3.22
+numpy==2.5.5
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cuda-nvrtc-cu12==12.9.86
+nvidia-cudnn-cu12==9.29.0.40
+onnxruntime==1.32.0
+packaging==26.4
+protobuf==7.37.1
+PyYAML==6.0.5
+tokenizers==0.23.3
+tqdm==4.70.2
+truststore==0.10.5
+typing_extensions==4.16.0

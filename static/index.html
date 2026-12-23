@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090b0f">
+  <title>字幕工坊 · CINESUB STUDIO</title>
+   <link rel="stylesheet" href="/static/app.css?v=2.2.0">
+</head>
+<body>
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.2"/><path d="M7.5 4v16M16.5 4v16M3 9h4.5M3 15h4.5M16.5 9H21M16.5 15H21"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.7 4.8L18 9.5l-4.3 1.7L12 16l-1.7-4.8L6 9.5l4.3-1.6L12 3z"/><path d="M19 15l.7 2 2 .7-2 .7L19 21l-.7-2-2-.7 2-.7L19 15z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.8-3M4 5v4h4"/><path d="M4 13a8 8 0 0 0 14.8 3M20 19v-4h-4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3M12 15v2"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5M3 17l9 5 9-5" transform="translate(0 -1)"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6V3z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.7 9.3a2.4 2.4 0 1 1 3.6 2.1c-.9.5-1.3 1-1.3 2M12 17h.01"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M13 17h6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.2"/><path d="M16 16l4.3 4.3"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4"/><path d="M12 8v4l3 2"/></symbol>
+</svg>
+
+<div class="ambient" aria-hidden="true">
+  <span class="glow glow-a"></span>
+  <span class="glow glow-b"></span>
+  <span class="grain"></span>
+</div>
+
+<header class="topbar">
+  <a class="brand" href="/" aria-label="字幕工坊 首页">
+    <span class="brand-mark"><svg><use href="#i-film"></use></svg></span>
+    <span class="brand-text"><strong>字幕工坊</strong><small>CINESUB STUDIO</small></span>
+  </a>
+  <div class="topbar-right">
+    <div class="status-strip" id="statusStrip" aria-live="polite">
+      <span class="chip chip-muted"><i class="led"></i>正在读取运行环境…</span>
+    </div>
+    <button class="round-btn" id="helpBtn" type="button" title="使用说明" aria-label="打开使用说明">
+      <svg><use href="#i-help"></use></svg>
+    </button>
+    <button class="round-btn" id="refreshStatus" type="button" title="刷新运行环境状态" aria-label="刷新运行环境状态">
+      <svg><use href="#i-refresh"></use></svg>
+    </button>
+  </div>
+</header>
+
+<main class="shell">
+  <section class="hero" aria-labelledby="heroTitle">
+    <div class="hero-copy">
+      <p class="eyebrow"><span></span>LOCAL AI SUBTITLE WORKBENCH</p>
+      <h1 id="heroTitle">让银幕上的每一句言语，<br><em>都抵达你的语言。</em></h1>
+      <p class="hero-sub">整文件夹批量制作 <i></i> 优先套用字幕组译文并标注来源 <i></i> 缺失时本地 AI 识别翻译 <i></i> 电影始终留在你的电脑里</p>
+    </div>
+    <div class="hero-stamp" aria-hidden="true">
+      <span class="stamp-label">PRIVATE SCREENING · 2026</span>
+      <span class="stamp-number">01<small>/</small>03</span>
+      <span class="stamp-foot">听写　·　转译　·　成片</span>
+    </div>
+  </section>
+
+  <div class="workspace">
+    <div class="left-col">
+      <section class="panel inbox" id="inbox" aria-labelledby="inboxTitle">
+        <header class="panel-head">
+          <div><p class="kicker">01 / SOURCE</p><h2 id="inboxTitle">片单</h2></div>
+          <span class="counter" id="draftCount">0 部待处理</span>
+        </header>
+
+        <div class="add-zone" id="addZone">
+          <div class="add-zone-icon"><svg><use href="#i-film"></use></svg></div>
+          <div class="add-zone-copy">
+            <strong>把想看的电影，交给我。</strong>
+            <p>选择单部或多部影视文件，或一键添加整个剧集文件夹（只扫描顶层视频，自动跳过 EXTRA 等子文件夹）。</p>
+          </div>
+          <div class="add-zone-actions">
+            <button class="btn btn-gold" id="pickBtn" type="button"><svg><use href="#i-plus"></use></svg>选择影视文件</button>
+            <button class="btn btn-ghost" id="pickFolderBtn" type="button"><svg><use href="#i-folder"></use></svg>选择剧集文件夹</button>
+          </div>
+        </div>
+
+        <div class="path-row">
+          <label for="pathInput">或粘贴影视文件 / 剧集文件夹的完整路径</label>
+          <div class="path-input-wrap">
+            <input id="pathInput" type="text" autocomplete="off" spellcheck="false" placeholder="D:\视频\电影\影片.mkv 或 D:\视频\某部剧的文件夹">
+            <button class="btn btn-ghost" id="addPathBtn" type="button">分析并添加</button>
+          </div>
+        </div>
+
+        <div class="draft-list" id="draftList" aria-live="polite"></div>
+        <div class="empty-drafts" id="emptyDrafts"><span class="empty-mark">＋</span>片单是空的。添加一部想看的电影，开始制作字幕。</div>
+        <div class="inbox-foot">
+          <span>每条音轨可单独选择；默认跳过评论音轨。</span>
+          <button class="text-btn" id="clearDrafts" type="button">清空片单</button>
+        </div>
+      </section>
+
+      <section class="panel settings" aria-labelledby="settingsTitle">
+        <header class="panel-head">
+          <div><p class="kicker">02 / SETTINGS</p><h2 id="settingsTitle">生成设置</h2></div>
+          <span class="hint-chip"><i class="led"></i>自动保存</span>
+        </header>
+
+        <div class="subtitle-policy" id="subtitlePolicy">
+          <label class="switch" title="优先套用现成字幕组译文">
+            <input type="checkbox" id="setPreferFansub" checked aria-label="优先套用现成字幕组译文">
+            <span class="slider"></span>
+          </label>
+          <div class="policy-copy">
+            <div class="policy-title"><strong>优先套用现成字幕组译文</strong><span class="policy-recommend">推荐</span></div>
+            <p>优先搜索射手网(伪) Assrt 的简体中文 / 简日双语字幕，再查同目录、<code>data\subtitle_library</code> 和内封字幕。找到后自动对齐时间轴并直接套用，跳过语音识别与机器翻译；没有可用字幕时，才用本地 Whisper + Ollama。</p>
+            <label class="online-opt" for="setOnlineSearch"><input type="checkbox" id="setOnlineSearch" checked><span>在线首选源：射手网(伪) Assrt</span></label>
+            <small class="online-privacy">联网搜索只发送片名关键词，不上传音视频。在线字幕仅供个人学习与本地字幕制作，请勿商用；版权归字幕组与原作者所有。</small>
+            <small id="fansubPolicyHint">当前：先查射手网(伪) Assrt 在线首选源，再查本机字幕库；缺失时本地 AI 兜底</small>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <label class="field" for="setLanguage">
+            <span>语音语言</span>
+            <select id="setLanguage"></select>
+            <small>自动检测通常最准确，也可手动指定对白语言。</small>
+          </label>
+          <label class="field" for="setModel">
+            <span>识别模型</span>
+            <select id="setModel"></select>
+            <small>本地 Whisper 模型 · 离线识别语音</small>
+          </label>
+        </div>
+
+        <div class="settings-grid settings-grid-v2">
+          <label class="field" for="setTargetLanguage">
+            <span>翻译成哪种语言</span>
+            <select id="setTargetLanguage"></select>
+            <small id="targetLanguageHint">选简体中文以外的语言时，会跳过现成中文字幕，改用本地 AI 翻译。</small>
+          </label>
+          <label class="field" for="setOutputMode">
+            <span>成品方式（现在选，生成后自动继续）</span>
+            <select id="setOutputMode">
+              <option value="subtitles">仅字幕文件（生成后可再选封装 / 硬压）</option>
+              <option value="mux">自动无损封装 MKV 字幕轨</option>
+              <option value="burn_bilingual">自动硬压双语 MP4</option>
+              <option value="burn_zh">自动硬压译文 MP4</option>
+              <option value="burn_source">自动硬压原文 MP4</option>
+            </select>
+            <small>可选可不选；后处理会在字幕完成后自动排队，不影响稍后再选。</small>
+          </label>
+        </div>
+
+        <div class="translate-card" id="translateCard">
+          <div class="translate-main">
+            <label class="switch" title="AI 翻译为简体中文">
+              <input type="checkbox" id="setTranslate" aria-label="AI 翻译为简体中文">
+              <span class="slider"></span>
+            </label>
+            <div>
+              <strong>本地 AI 翻译兜底</strong>
+              <p>仅在没有可用字幕组译文时调用。源语言与目标语言相同时自动跳过翻译。</p>
+            </div>
+          </div>
+          <label class="field model-field" for="setOllamaModel">
+            <span>本机 Ollama 翻译模型（可自定义）</span>
+            <input id="setOllamaModel" type="text" list="ollamaModels" autocomplete="off" spellcheck="false" placeholder="qwen3.8:27b">
+            <datalist id="ollamaModels"></datalist>
+            <small id="ollamaModelHint">调用本机 Ollama · 译文不会上传云端</small>
+          </label>
+        </div>
+
+        <div class="tier-box" id="modelTierBox">
+          <div class="tier-head">
+            <div><strong>按显卡选本地翻译模型</strong><small id="modelTierHint">读取显卡显存后推荐 · 已安装模型可一键切换</small></div>
+            <button class="btn-soft" id="pullTypedModel" type="button"><svg><use href="#i-download"></use></svg>下载输入框中的模型</button>
+          </div>
+          <div class="tier-grid" id="modelTierGrid"></div>
+          <p class="tier-foot">8 GB 轻量 / 16 GB 均衡 / 24 GB 进阶 / 32 GB 旗舰。也可以在上方输入任意 Ollama 模型名（如 qwen3:14b）后点“下载输入框中的模型”。模型只保存在本机。</p>
+        </div>
+
+        <details class="advanced">
+          <summary><span>术语表与翻译偏好 <small>可选</small></span><span class="adv-hint">固定角色名、地名与专有名词的译法</span></summary>
+          <label class="field" for="setGlossary">
+            <span class="sr-only">术语表</span>
+            <textarea id="setGlossary" rows="4" spellcheck="false" placeholder="一行一条，例如：&#10;夏目 → 夏目贵志&#10;喵帕斯 → 喵帕斯（保留不译）"></textarea>
+          </label>
+        </details>
+
+        <div class="deliver-grid">
+          <span>本次交付</span>
+          <div class="deliver-chips" id="deliverChips"><span>译文 .srt / .ass</span><span>双语对照</span><span>原文留档</span><span>字幕来源说明</span></div>
+        </div>
+
+        <button class="btn btn-generate" id="startBtn" type="button"><span class="gen-spark"><svg><use href="#i-spark"></use></svg></span><span id="startLabel">开始生成字幕</span><span class="gen-arrow"><svg><use href="#i-arrow"></use></svg></span></button>
+        <p class="privacy-note"><svg><use href="#i-lock"></use></svg><span>除可选的字幕联网搜索只发送片名关键词外，音视频全程本机处理；先找现成字幕组译文并标注来源，缺失时才由本机 Whisper + Ollama 识别翻译。临时音频会在完成后自动清理。</span></p>
+      </section>
+    </div>
+
+    <aside class="right-col" aria-labelledby="queueTitle">
+      <header class="queue-head">
+        <div><p class="kicker">03 / OUTPUT</p><h2 id="queueTitle">字幕任务</h2></div>
+        <span class="counter" id="jobCount">0 个任务</span>
+      </header>
+
+      <div class="queue" id="jobList" aria-live="polite"></div>
+
+      <section class="history-panel" id="historyPanel" hidden aria-label="往期字幕记录">
+        <button type="button" class="history-toggle" id="historyToggle" data-action="toggle-history" aria-expanded="false" aria-controls="historyBody">
+          <span class="history-emblem" aria-hidden="true"><svg><use href="#i-history"></use></svg></span>
+          <span class="history-heading"><strong>往期记录 <span class="history-count" id="historyCount">0</span></strong><small>任务完成后只展开最近一条，其余都折叠在这里。可按片名、字幕来源、语言或字幕文字查找。</small></span>
+          <span class="history-reveal" id="historyReveal">展开</span>
+          <svg class="history-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+        </button>
+        <div class="history-body" id="historyBody" hidden>
+          <div class="history-tools">
+            <label class="history-search" for="historySearch">
+              <svg aria-hidden="true"><use href="#i-search"></use></svg>
+              <span class="sr-only">搜索往期记录</span>
+              <input id="historySearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索片名、字幕组来源、语言或字幕文字…">
+            </label>
+            <button type="button" class="text-btn history-clear" id="historyClear" data-action="clear-history-search" hidden>清空搜索</button>
+          </div>
+          <div class="history-result" id="historyResult" aria-live="polite"></div>
+          <div class="history-list" id="historyList"></div>
+        </div>
+      </section>
+
+      <div class="empty-queue" id="emptyQueue">
+        <svg class="empty-art" viewBox="0 0 300 140" aria-hidden="true">
+          <rect x="22" y="34" width="256" height="72" rx="10"></rect>
+          <path d="M46 34v72M68 34v72M88 34v72M212 34v72M232 34v72M254 34v72"></path>
+          <polygon points="132,51 132,89 165,70"></polygon>
+          <path d="M22 48h256M22 92h256" class="dash"></path>
+          <circle cx="168" cy="18" r="2"></circle><circle cx="188" cy="18" r="1.2"></circle><circle cx="148" cy="18" r="1"></circle>
+        </svg>
+        <span class="empty-kicker">AWAITING YOUR FIRST FILM</span>
+        <strong>等待你的第一部电影</strong>
+        <p>字幕生成后会出现在这里。可以预览译文、下载 SRT / ASS 或打包 ZIP，并进一步封装字幕轨或硬压成片。</p>
+        <div class="steps"><span>01　添加影片</span><i></i><span>02　字幕组译文优先</span><i></i><span>03　带字幕成片</span></div>
+      </div>
+
+      <div class="queue-tip"><svg><use href="#i-lock"></use></svg><span>任务在本机排队处理。识别、翻译与硬压会依次使用 GPU，请耐心等待当前任务完成。</span></div>
+    </aside>
+  </div>
+
+  <footer class="page-foot">
+    <span>字幕工坊 · CINESUB STUDIO <b>v2.2</b></span>
+    <span>127.0.0.1 本地服务　·　Assrt 在线首选源 → 本机字幕库 → Whisper + Ollama</span>
+  </footer>
+</main>
+
+<dialog id="helpDialog" class="help-dialog" aria-labelledby="helpTitle">
+  <div class="modal-inner">
+    <header class="modal-head">
+      <div><p class="kicker">QUICK GUIDE · v2.2</p><h2 id="helpTitle">三步，得到一份好字幕</h2></div>
+      <button class="round-btn" id="closeHelp" type="button" aria-label="关闭使用说明"><svg><use href="#i-close"></use></svg></button>
+    </header>
+    <ol class="help-steps">
+      <li><span>01</span><div><strong>添加影片或整个剧集文件夹</strong><p>点击“选择影视文件”可多选；“选择剧集文件夹”会扫描该文件夹顶层的视频（不递归，自动跳过 EXTRA 等子文件夹）。同批剧集沿用同一次选中的字幕组，字幕来源会写在任务卡和来源说明里。若一部影片有多条音轨，在片单里确认选中的是对白音轨——评论音轨默认会跳过。</p></div></li>
+      <li><span>02</span><div><strong>选好语言、模型和成品方式，再生成</strong><p>保持“优先套用现成字幕组译文”开启，在线首选源默认会先搜索射手网(伪) Assrt（只发送片名关键词）；不想联网也可以取消“在线首选源”，只查本机字幕库。选择翻译语言（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Español / Français / Deutsch / Русский）。翻译模型可按显存档位选择或直接输入自定义 Ollama 模型名后下载。成品方式可提前设为仅字幕、自动无损封装或自动硬压；现在没选也没关系，字幕完成后仍可在任务卡里选择。</p></div></li>
+      <li><span>03</span><div><strong>下载文件包或直接做成片</strong><p>字幕会保存到原视频文件夹内的“字幕工坊”子文件夹，任务卡可逐个下载 SRT / ASS、来源说明 TXT，或一键下载“打包下载字幕 ZIP”。想要可开关的字幕轨，选“无损封装 MKV”；想分享一个直接带字幕的视频，选“硬压 MP4”。</p></div></li>
+    </ol>
+    <div class="help-grid">
+      <div><h4>字幕来源标注</h4><p>字幕来源会注明字幕组名与来源备注，并写入任务的来源说明 TXT；来自在线首选源的还会标出“· 射手网(伪) Assrt”、条目编号和条目页面。用在线源前请确认你已留意其版权提示，字幕仅供个人学习，不要商用。本地 AI 则注明 Whisper + Ollama。每批第一集选中的字幕组会优先沿用到后面的集数。</p></div>
+      <div><h4>手动添加字幕并校正</h4><p>每部影片的片单卡片上都有“添加已有字幕”。选择已有的 SRT / ASS / SSA / VTT 字幕，会优先用 alass 自动校正时间轴后套用、嵌入和导出。手动字幕不可用时任务会明确报错，不会悄悄改用 AI。</p></div>
+      <div><h4>文件在哪里与文件包</h4><p>输出写到视频所在文件夹内的 <code>字幕工坊</code> 子文件夹，文件形如 <code>影片.subtitle-studio.zh.srt</code>；不可写时改存到应用的 data\exports 目录。套用字幕组译文时还会保留带特效的 <code>.fansub.ass</code> 和 <code>.source-info.txt</code>。任务卡的“打包下载字幕 ZIP”会把全部字幕打包成一个压缩包。</p></div>
+      <div><h4>硬压提示</h4><p>硬压会重编码画面，耗时取决于片长；可提前在“成品方式”中选自动硬压。HDR / 10-bit 原片建议用无损封装，避免画面色彩被转换。</p></div>
+      <div><h4>恢复与取消 / 显存档位</h4><p>识别或翻译时可以点任务里的“取消”。失败或取消后若已保留字幕结果，可点“继续生成”从当前阶段继续。翻译模型有四档：8 GB 轻量（qwen3:8b-q4_K_M）、16 GB 均衡（qwen3.8:27b，16 GB 推荐）、24 GB 进阶（qwen3:32b-q4_K_M）、32 GB 旗舰（qwen3.8:27b-q8_0）；也可自行输入模型名下载切换。</p></div>
+      <div><h4>翻译语言与跳过规则</h4><p>目标语言选简体中文时，优先套用现成中文字幕组译文；选繁體中文或其他语言时，会跳过现成中文字幕并改用本地 Whisper + Ollama 翻译。纯原文（关闭本地 AI 翻译）时只生成原文字幕。完整的安装、排错与文件包说明在随软件发布的 README。</p></div>
+      <div><h4>往期记录与搜索</h4><p>任务完成后，主区只保留正在处理的任务和最近完成的一条，其他往期任务折叠到“往期记录”。展开往期记录后，可以按片名、字幕来源、语言、文件名、来源备注，甚至字幕译文里的词搜索；点击一条记录即可查看它的字幕、下载文件和成片操作。</p></div>
+      <div><h4>在线首选源怎么工作</h4><p>开启“在线首选源”且目标是简体中文时，任务会先向射手网(伪) Assrt 发送片名关键词搜索字幕包，下载到本机 data\subtitle_library\assrt 缓存，自动解压、评分并选最合适的字幕组译文，再用 alass 对齐。只发送文字关键词，不上传任何视频或音频；缓存后可在界面取消在线搜索，只使用本机字幕库。网络失败或没有合适结果时会自动继续本机库，再没有才回退本地 AI。在线字幕的版权归字幕组与原作者，仅供个人学习，请勿商用或再分发。</p></div>
+    </div>
+    <footer class="modal-foot"><button class="btn btn-gold" id="helpOk" type="button">开始做字幕</button></footer>
+  </div>
+</dialog>
+
+<div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="false"></div>
+<script src="/static/app.js?v=2.2.0" defer></script>
+</body>
+</html>

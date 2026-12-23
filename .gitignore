@@ -1,0 +1,9 @@
+.venv/
+models/
+data/
+dist/
+__pycache__/
+*.py[cod]
+*.tmp
+.DS_Store
+Thumbs.db
