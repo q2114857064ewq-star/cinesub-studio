@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#090b0f">
   <title>字幕工坊 · CINESUB STUDIO</title>
-   <link rel="stylesheet" href="/static/app.css?v=2.6.1">
+   <link rel="stylesheet" href="/static/app.css?v=2.6.2">
 </head>
 <body>
 <svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
@@ -162,6 +162,25 @@
         </div>
       </details>
 
+      <section class="bdmv-jobs-block" id="bdmvJobsBlock" hidden aria-labelledby="bdmvJobsTitle">
+        <header class="queue-head">
+          <div><p class="kicker">01C / REMUX 任务</p><h2 id="bdmvJobsTitle">原盘整理任务</h2></div>
+          <span class="counter" id="bdmvJobCount">0 个任务</span>
+        </header>
+        <div class="queue" id="bdmvJobList" aria-live="polite"></div>
+        <section class="history-panel bdmv-history" id="bdmvHistoryPanel" hidden aria-label="往期原盘整理记录">
+          <button type="button" class="history-toggle" id="bdmvHistoryToggle" data-bdmv-action="toggle-history" aria-expanded="false" aria-controls="bdmvHistoryBody">
+            <span class="history-emblem" aria-hidden="true"><svg><use href="#i-disc"></use></svg></span>
+            <span class="history-heading"><strong>往期整理记录 <span class="history-count" id="bdmvHistoryCount">0</span></strong><small>整理完成后主区只保留正在整理的和最近一条，其余折叠在这里。点一行可查看这一批的逐集结果。</small></span>
+            <span class="history-reveal" id="bdmvHistoryReveal">展开</span>
+            <svg class="history-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+          </button>
+          <div class="history-body" id="bdmvHistoryBody" hidden>
+            <div class="history-list" id="bdmvHistoryList"></div>
+          </div>
+        </section>
+      </section>
+
       <section class="panel settings" aria-labelledby="settingsTitle">
         <header class="panel-head">
           <div><p class="kicker">02 / SETTINGS</p><h2 id="settingsTitle">生成设置</h2></div>
@@ -266,14 +285,6 @@
         <span class="counter" id="jobCount">0 个任务</span>
       </header>
 
-      <section class="bdmv-jobs-block" id="bdmvJobsBlock" hidden aria-labelledby="bdmvJobsTitle">
-        <header class="queue-head">
-          <div><p class="kicker">04 / REMUX</p><h2 id="bdmvJobsTitle">原盘整理任务</h2></div>
-          <span class="counter" id="bdmvJobCount">0 个任务</span>
-        </header>
-        <div class="queue" id="bdmvJobList" aria-live="polite"></div>
-      </section>
-
       <div class="queue" id="jobList" aria-live="polite"></div>
 
       <section class="history-panel" id="historyPanel" hidden aria-label="往期字幕记录">
@@ -316,7 +327,7 @@
   </div>
 
   <footer class="page-foot">
-    <span>字幕工坊 · CINESUB STUDIO <b>v2.6.1</b></span>
+    <span>字幕工坊 · CINESUB STUDIO <b>v2.6.2</b></span>
     <span>127.0.0.1 本地服务　·　迅雷字幕 / 射手网(伪) 按顺序回退 → 本机字幕库 → Whisper + Ollama</span>
   </footer>
 </main>
@@ -324,7 +335,7 @@
 <dialog id="helpDialog" class="help-dialog" aria-labelledby="helpTitle">
   <div class="modal-inner">
     <header class="modal-head">
-      <div><p class="kicker">QUICK GUIDE · v2.6.1</p><h2 id="helpTitle">三步，得到一份好字幕</h2></div>
+      <div><p class="kicker">QUICK GUIDE · v2.6.2</p><h2 id="helpTitle">三步，得到一份好字幕</h2></div>
       <button class="round-btn" id="closeHelp" type="button" aria-label="关闭使用说明"><svg><use href="#i-close"></use></svg></button>
     </header>
     <ol class="help-steps">
@@ -339,15 +350,15 @@
       <div><h4>硬压提示</h4><p>硬压会重编码画面，耗时取决于片长；可提前在“成品方式”中选自动硬压。HDR / 10-bit 原片建议用无损封装，避免画面色彩被转换。</p></div>
       <div><h4>恢复与取消 / 显存档位</h4><p>识别或翻译时可以点任务里的“取消”。失败或取消后若已保留字幕结果，可点“继续生成”从当前阶段继续。翻译模型有四档：8 GB 轻量（qwen3:8b-q4_K_M）、16 GB 均衡（qwen3.8:27b，本机默认）、24 GB 进阶（qwen3:32b-q4_K_M）、32 GB 旗舰（qwen3.8:27b-q8_0）；也可自行输入模型名下载切换。</p></div>
       <div><h4>翻译语言与跳过规则</h4><p>目标语言选简体中文时，优先套用现成中文字幕组译文；选繁體中文或其他语言时，会跳过现成中文字幕并改用本地 Whisper + Ollama 翻译。如果仍优先套用现成字幕却关闭本地 AI 翻译，应用会阻止开始或自动开启翻译，避免在线字幕未命中时只剩原文。若只想转写原文，请同时关闭“优先套用现成字幕组译文”，只使用本地 Whisper 识别。完整的安装、排错与文件包说明在随软件发布的 README。</p></div>
-      <div><h4>往期记录与搜索</h4><p>任务完成后，主区只保留正在处理的任务和最近完成的一条，其他往期任务折叠到“往期记录”。展开往期记录后，可以按片名、字幕来源、语言、文件名、来源备注，甚至字幕译文里的词搜索；点击一条记录即可查看它的字幕、下载文件和成片操作。</p></div>
+      <div><h4>往期记录与搜索</h4><p>任务完成后，主区只保留正在处理的任务和最近完成的一条，其他往期任务折叠到“往期记录”。展开往期记录后，可以按片名、字幕来源、语言、文件名、来源备注，甚至字幕译文里的词搜索；点击一条记录即可查看它的字幕、下载文件和成片操作。字幕任务卡（已完成 / 失败 / 已取消）本身也可以折叠：收起时只留文件名、状态、字幕来源和下载按钮，进度条、日志、字幕预览与封装/硬压按钮折叠起来，点“展开”或标题行再展开。</p></div>
       <div><h4>在线字幕源怎么工作</h4><p>开启“优先套用现成字幕组译文”且目标是简体中文时，会按你排好的优先级逐个查询。迅雷字幕按片名+集数查询公开字幕索引并直接下载单条字幕；射手网(伪) Assrt 按关键词查找字幕包，下载到本机 data\subtitle_library 缓存后解压、评分挑选。排第一的失败、超时或没有合适结果时自动试下一个；全部没命中才查本机字幕库与内封，再没有才回退本地 Whisper + Ollama。只发送文字关键词，不上传任何视频或音频。在线字幕版权归字幕组与原作者，仅供个人学习，请勿商用或再分发。</p></div>
-      <div><h4>蓝光原盘（BDMV）整理</h4><p>展开片单下方的“蓝光原盘整理”，选择解压后的蓝光文件夹（包含 BDMV/STREAM）。工具自动筛选不少于 10 分钟的正片并连续编号，花絮、菜单等短视频不列入。可输出 MKV（视频原样复制，PCM 音轨无损转 FLAC，复制字幕）或 MP4（视频复制，音轨转 AAC，兼容性优先）。产物写到 <code>字幕工坊\BDMV整理</code>，不改原盘；进度、取消与打开输出文件夹在右侧“原盘整理任务”。提交前可选“仅整理视频”，或“整理后直接添加字幕”：后者会在每集整理成功后，自动把成片交给下方「生成设置」里的字幕来源、翻译语言与成品方式继续处理。</p><p>v2.6.1 起，整理完成、失败或取消的任务在右侧默认折叠成一行摘要（剧名、状态、输出目录、共几集已整理几集、字幕任务数，以及打开输出文件夹/移除记录）；点“展开”或直接点标题行查看进度、整理后字幕流程与逐集列表，再点“收起”收回。整理中、排队中的任务始终展开。</p></div>
+      <div><h4>蓝光原盘（BDMV）整理</h4><p>展开片单下方的“蓝光原盘整理”，选择解压后的蓝光文件夹（包含 BDMV/STREAM）。工具自动筛选不少于 10 分钟的正片并连续编号，花絮、菜单等短视频不列入。可输出 MKV（视频原样复制，PCM 音轨无损转 FLAC，复制字幕）或 MP4（视频复制，音轨转 AAC，兼容性优先）。产物写到 <code>字幕工坊\BDMV整理</code>，不改原盘；进度、取消与打开输出文件夹在左侧“原盘整理任务”。提交前可选“仅整理视频”，或“整理后直接添加字幕”：后者会在每集整理成功后，自动把成片交给下方「生成设置」里的字幕来源、翻译语言与成品方式继续处理。</p><p>原盘整理任务单独排在左侧“蓝光原盘整理”下面，不和字幕任务挤在同一列。整理完成、失败或取消的任务默认折叠成一行摘要（剧名、状态、输出目录、共几集已整理几集、字幕任务数，以及打开输出文件夹/移除记录），点“展开”或点标题行查看进度、整理后字幕流程与逐集列表；主区只保留正在整理的和最近完成的一批，其余收进下面的“往期整理记录”。</p></div>
     </div>
     <footer class="modal-foot"><button class="btn btn-gold" id="helpOk" type="button">开始做字幕</button></footer>
   </div>
 </dialog>
 
 <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="false"></div>
-<script src="/static/app.js?v=2.6.1" defer></script>
+<script src="/static/app.js?v=2.6.2" defer></script>
 </body>
 </html>

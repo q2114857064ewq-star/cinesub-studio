@@ -298,6 +298,18 @@ select option { background: #12161d; color: var(--text); }
 .status-pill.cancelled { color: #a4aab6; }
 .status-pill.queued { color: #aab6ca; border-color: rgba(134, 183, 216, .22); background: rgba(134, 183, 216, .07); }
 
+.job-head.is-foldable { cursor: pointer; }
+.job-head.is-foldable:hover .job-name { color: var(--gold-bright); }
+.job-fold { display: inline-flex; flex: none; align-items: center; gap: 3px; margin-top: 1px; margin-left: 2px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255, 255, 255, .03); color: #a29277; font-size: 10.5px; font-weight: 500; line-height: 1.5; white-space: nowrap; cursor: pointer; transition: color .18s var(--ease), border-color .18s var(--ease), background .18s var(--ease); }
+.job-fold:hover { color: var(--gold-bright); border-color: rgba(227, 181, 107, .3); background: rgba(227, 181, 107, .07); }
+.job-fold svg { width: 12px; height: 12px; transition: transform .22s var(--ease); }
+.job-fold[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.job.is-folded { padding-bottom: 14px; }
+.job.is-folded .job-progress,
+.job.is-folded .logbox,
+.job.is-folded .preview,
+.job.is-folded .post { display: none; }
+
 .job-progress { margin-top: 14px; }
 .progress-meta { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .progress-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -667,8 +679,11 @@ select option { background: #12161d; color: var(--text); }
 .bdmv-selection { color: #b9a47f; font-size: 11px; line-height: 1.5; }
 .bdmv-start-row .btn { padding: 9px 20px; }
 
-.bdmv-jobs-block { margin-bottom: 18px; }
+.bdmv-jobs-block { margin-bottom: 0; }
 .bdmv-jobs-block .queue-head { padding-top: 0; }
+.bdmv-history { margin-top: 12px; }
+.bdmv-history .history-detail .bdmv-job { padding: 14px 4px 4px; margin-bottom: 0; border: 0; border-radius: 14px; background: transparent; box-shadow: none; }
+.bdmv-history .history-detail .bdmv-job::before { display: none; }
 .bdmv-job { position: relative; margin-bottom: 14px; padding: 18px 18px 11px; overflow: hidden; border: 1px solid var(--line); border-radius: 20px; background: linear-gradient(160deg, rgba(255, 255, 255, .05), rgba(255, 255, 255, .012) 45%, rgba(255, 255, 255, .025)), var(--panel); box-shadow: 0 22px 55px rgba(0, 0, 0, .23); }
 .bdmv-job::before { content: ""; position: absolute; top: 0; left: 0; width: 100%; height: 2px; background: linear-gradient(90deg, transparent, rgba(227, 181, 107, .8), rgba(227, 181, 107, .2), transparent); opacity: .4; }
 .bdmv-job.status-running::before { opacity: 1; background-size: 200% 100%; animation: job-glow 2.1s linear infinite; }

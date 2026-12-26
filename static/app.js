@@ -3,7 +3,7 @@
   'use strict';
 
   var $ = function (sel) { return document.querySelector(sel); };
-  var KEYS = { settings: 'cinesub.v1.settings', drafts: 'cinesub.v1.drafts', bdmvFold: 'cinesub.v1.bdmvFold' };
+  var KEYS = { settings: 'cinesub.v1.settings', drafts: 'cinesub.v1.drafts', bdmvFold: 'cinesub.v1.bdmvFold', jobFold: 'cinesub.v1.jobFold' };
   var STATUSES = ['queued', 'running', 'done', 'error', 'cancelled'];
   var FILE_DEFS = [
     { key: 'zh_srt', name: '中文 SRT', tag: 'SRT' },
@@ -949,17 +949,41 @@
     }
     return out.join('');
   }
-  function jobHtml(j, index) {
+  /* 已结束的字幕任务默认折叠，手动展开/收起后记住选择 */
+  var jobFoldPrefs = storageGet(KEYS.jobFold, {}) || {};
+  var jobFoldPrevActive = {};
+  var jobFoldSessionExpanded = {};
+  function jobFolded(j) {
+    var st = STATUSES.indexOf(j.status) >= 0 ? j.status : 'queued';
+    if (st === 'queued' || st === 'running') return false;
+    if (typeof jobFoldPrefs[j.id] === 'boolean') return jobFoldPrefs[j.id];
+    return !jobFoldSessionExpanded[j.id];
+  }
+  function toggleJobFold(id) {
+    var job = findJob(id);
+    if (!job) return;
+    var folded = jobFolded(job);
+    if (folded) jobFoldSessionExpanded[id] = true;
+    else delete jobFoldSessionExpanded[id];
+    jobFoldPrefs[id] = !folded;
+    storageSet(KEYS.jobFold, jobFoldPrefs);
+    renderJobs();
+  }
+  function jobHtml(j, index, foldable) {
     var st = STATUSES.indexOf(j.status) >= 0 ? j.status : 'queued';
     var busy = st === 'queued' || st === 'running';
     var pct = st === 'done' ? 100 : Math.max(0, Math.min(100, Number(j.progress) || 0));
     var canResume = (st === 'error' || st === 'cancelled') && (Number(j.cue_count) || (Array.isArray(j.cues) ? j.cues.length : 0)) > 0;
+    var foldableCard = !!foldable && !busy;
+    var folded = foldableCard ? jobFolded(j) : false;
     var h = [];
-    h.push('<article class="job status-' + st + (busy ? ' is-active' : '') + '" data-job-id="' + esc(j.id) + '">');
-    h.push('<div class="job-head"><span class="job-index">' + pad2(index + 1) + '</span><div class="job-heading">');
+    h.push('<article class="job status-' + st + (busy ? ' is-active' : '') + (folded ? ' is-folded' : '') + '" data-job-id="' + esc(j.id) + '">');
+    h.push('<div class="job-head' + (foldableCard ? ' is-foldable' : '') + '"' + (foldableCard ? ' data-job-fold="' + esc(j.id) + '" title="' + (folded ? '点击展开这条任务的详情' : '点击收起这条任务的详情') + '"' : '') + '><span class="job-index">' + pad2(index + 1) + '</span><div class="job-heading">');
     h.push('<h3 class="job-name" title="' + esc(j.path) + '">' + esc(j.filename || basename(j.path)) + '</h3>');
     h.push('<p class="job-dir" title="' + esc(j.path) + '">' + esc((j.probe && j.probe.dir) || '') + '</p></div>');
-    h.push('<span class="status-pill ' + st + '">' + esc(statusText(j)) + '</span></div>');
+    h.push('<span class="status-pill ' + st + '">' + esc(statusText(j)) + '</span>');
+    if (foldableCard) h.push('<button type="button" class="job-fold" data-action="toggle-job" data-id="' + esc(j.id) + '" aria-expanded="' + (folded ? 'false' : 'true') + '" title="' + (folded ? '展开详情' : '收起详情') + '">' + (folded ? '展开' : '收起') + '<svg aria-hidden="true"><use href="#i-chevron"></use></svg></button>');
+    h.push('</div>');
     h.push('<div class="job-progress"><div class="progress-meta"><div class="progress-copy"><span class="stage-label">' + esc(j.stage_label || statusText(j)) + '</span>');
     if (j.detail) h.push('<span class="stage-detail">' + esc(j.detail) + '</span>');
     h.push('</div><span class="percent">' + pct + '<small>%</small></span></div>');
@@ -1065,7 +1089,15 @@
     var split = splitJobsForDisplay();
     if (state.historyOpenId && !split.history.some(function (j) { return j.id === state.historyOpenId; })) state.historyOpenId = null;
     var html = [];
-    for (var i = 0; i < split.current.length; i++) html.push(jobHtml(split.current[i], state.jobs.indexOf(split.current[i])));
+    var nextActive = {};
+    for (var i = 0; i < split.current.length; i++) {
+      var cj = split.current[i];
+      var cst = STATUSES.indexOf(cj.status) >= 0 ? cj.status : 'queued';
+      if (cst === 'queued' || cst === 'running') nextActive[cj.id] = true;
+      else if (jobFoldPrevActive[cj.id]) jobFoldSessionExpanded[cj.id] = true;
+      html.push(jobHtml(cj, state.jobs.indexOf(cj), true));
+    }
+    jobFoldPrevActive = nextActive;
     container.innerHTML = html.join('');
     renderHistoryArea(split.history);
     Array.prototype.forEach.call(document.querySelectorAll(scrollSelector), function (el) {
@@ -1508,6 +1540,8 @@
   var bdmvFoldPrefs = storageGet(KEYS.bdmvFold, {}) || {};
   var bdmvPrevActive = {};
   var bdmvSessionExpanded = {};
+  var bdmvHistoryOpen = false;
+  var bdmvHistoryOpenId = null;
   function bdmvJobFolded(j) {
     if (bdmvIsActive(j)) return false;
     if (typeof bdmvFoldPrefs[j.id] === 'boolean') return bdmvFoldPrefs[j.id];
@@ -1528,63 +1562,145 @@
     }
   }
 
+function bdmvJobTime(j) { return j.finished_at || j.updated_at || j.created_at || ''; }
+  function bdmvRecency(j) {
+    var t = Date.parse(bdmvJobTime(j));
+    return isNaN(t) ? 0 : t;
+  }
+  function splitBdmvJobs() {
+    var jobs = Array.isArray(state.bdmvJobs) ? state.bdmvJobs : [];
+    var active = [], terminal = [], shown = {};
+    jobs.forEach(function (j) { if (bdmvIsActive(j)) active.push(j); else terminal.push(j); });
+    terminal.sort(function (a, b) {
+      return (bdmvRecency(b) - bdmvRecency(a)) || (jobs.indexOf(a) - jobs.indexOf(b));
+    });
+    var current = active.slice();
+    if (terminal.length) current.push(terminal[0]);
+    current.forEach(function (j) { shown[j.id] = true; });
+    var history = jobs.filter(function (j) { return !shown[j.id]; });
+    history.sort(function (a, b) {
+      return (bdmvRecency(b) - bdmvRecency(a)) || (jobs.indexOf(a) - jobs.indexOf(b));
+    });
+    return { current: current, history: history };
+  }
+
+  function bdmvJobCard(j, opts) {
+    opts = opts || {};
+    var st = STATUSES.indexOf(j.status) >= 0 ? j.status : 'queued';
+    var pct = Math.max(0, Math.min(100, Number(j.progress) || 0));
+    var active = bdmvIsActive(j);
+    var foldable = !!opts.foldable && !active;
+    var folded = foldable ? bdmvJobFolded(j) : false;
+    var items = Array.isArray(j.items) ? j.items : [];
+    var subIds = Array.isArray(j.subtitle_job_ids) ? j.subtitle_job_ids : [];
+    var totalCount = Number(j.total_count || items.length) || items.length;
+    var headOpen = '<header class="bdmv-job-head' + (foldable ? ' is-foldable' : '') + '"' +
+      (foldable ? ' data-fold-id="' + esc(j.id) + '" title="' + (folded ? '点击展开这次整理的详情' : '点击收起这次整理的详情') + '"' : '') + '>';
+    var html = '<article class="bdmv-job status-' + st + (folded ? ' is-folded' : '') + '" data-bdmv-id="' + esc(j.id) + '">' +
+      headOpen +
+      '<div class="bdmv-job-heading"><span class="kicker">BDMV REMUX · ' + esc(String(j.format || '').toUpperCase()) + '</span><h3>' + esc(j.title || '蓝光原盘整理') + '</h3><p title="' + esc(j.output_dir || '') + '">' + esc(j.output_dir || '') + '</p></div>' +
+      '<span class="bdmv-status">' + esc(bdmvJobStatusText(j)) + '</span>' +
+      (foldable ? '<button type="button" class="bdmv-fold" data-bdmv-action="toggle" data-id="' + esc(j.id) + '" aria-expanded="' + (folded ? 'false' : 'true') + '" title="' + (folded ? '展开详情' : '收起详情') + '">' + (folded ? '展开' : '收起') + '<svg aria-hidden="true"><use href="#i-chevron"></use></svg></button>' : '') +
+      '</header>' +
+      '<div class="job-progress"><div class="progress-meta"><div class="progress-copy"><span class="stage-label">' + esc(j.stage_label || '') + '</span><span class="stage-detail">' + esc(j.detail || '') + '</span></div><span class="percent">' + Math.round(pct) + '<small>%</small></span></div><div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(pct) + '"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
+      '<div class="bdmv-job-meta"><span>共 ' + totalCount + ' 集</span><span>已整理 ' + Number(j.done_count || 0) + ' / ' + totalCount + '</span><span>源视频 ' + fmtBytes(j.total_bytes) + '</span>' +
+        (folded && j.after_subtitles ? '<span>' + (subIds.length ? subIds.length + ' 个字幕任务' : (j.subtitle_error ? '字幕未提交' : '字幕待提交')) + '</span>' : '') + '</div>';
+    if (j.after_subtitles) {
+      var subTotal = Number(j.subtitle_total) || subIds.length;
+      var flowText = '';
+      if (subIds.length) flowText = '已提交 ' + subIds.length + (subTotal ? ' / ' + subTotal : '') + ' 个字幕任务';
+      else if (j.subtitle_error) flowText = j.subtitle_error;
+      else if (st === 'done') flowText = '整理完成，正在提交字幕任务…';
+      else if (st === 'cancelled' || st === 'error') flowText = '整理未完成，不提交字幕任务。';
+      else flowText = '整理完成后会自动添加字幕';
+      html += '<div class="bdmv-flow' + (j.subtitle_error ? ' is-warn' : '') + '"><span class="bdmv-flow-mark">' + icon('spark') + '</span><div><strong>' + (j.subtitle_error ? '整理后添加字幕' : '整理后自动字幕') + '</strong><span>' + esc(flowText) + '</span>' + (j.subtitle_error && subIds.length ? '<small>' + esc(j.subtitle_error) + '</small>' : '') + '</div>' + (subIds.length ? '<a class="bdmv-flow-link" href="#queueTitle">查看字幕任务 →</a>' : '') + '</div>';
+    }
+    if (j.error) html += '<div class="job-error"><strong>整理失败</strong>' + esc(j.error) + '</div>';
+    html += '<div class="bdmv-items">';
+    for (var k = 0; k < items.length; k++) {
+      var it = items[k] || {};
+      var ist = STATUSES.indexOf(it.status) >= 0 ? it.status : 'queued';
+      var ipct = Math.max(0, Math.min(100, Number(it.progress) || 0));
+      var stateLabel = ist === 'done' ? '完成 · ' + fmtBytes(it.output_size) : ist === 'running' ? Math.round(ipct) + '%' : ist === 'error' ? '失败' : ist === 'cancelled' ? '已取消' : '等待';
+      html += '<div class="bdmv-item status-' + ist + '"><span class="bdmv-item-label">' + esc(it.label || ('E' + pad2(it.number || k + 1))) + '</span><div class="bdmv-item-main"><div class="bdmv-item-head"><span title="' + esc(it.output || it.path || '') + '">' + esc(basename(it.output || it.source_name || '')) + '</span><em>' + esc(stateLabel) + '</em></div>';
+      if (ist === 'running') html += '<div class="bdmv-item-progress"><i style="width:' + ipct + '%"></i></div>';
+      if (ist === 'error' && it.error) html += '<small class="bdmv-item-error">' + esc(it.error) + '</small>';
+      html += '</div></div>';
+    }
+    html += '</div><footer class="job-foot">';
+    if (active) html += '<button class="foot-btn" type="button" data-bdmv-action="cancel" data-id="' + esc(j.id) + '"' + ((j.stage_label && j.stage_label.indexOf('取消') >= 0) ? ' disabled' : '') + '>' + icon('close') + '取消整理</button>';
+    if (st !== 'queued') html += '<button class="foot-btn" type="button" data-bdmv-action="open-folder" data-id="' + esc(j.id) + '">' + icon('folder') + '打开输出文件夹</button>';
+    if (!active) html += '<button class="foot-btn danger" type="button" data-bdmv-action="delete" data-id="' + esc(j.id) + '">' + icon('trash') + '移除记录</button>';
+    html += '</footer></article>';
+    return html;
+  }
+
   function renderBdmvJobs() {
     var block = $('#bdmvJobsBlock'), list = $('#bdmvJobList'), cnt = $('#bdmvJobCount');
     if (!block || !list) return;
     var jobs = Array.isArray(state.bdmvJobs) ? state.bdmvJobs : [];
     block.hidden = jobs.length === 0;
     if (cnt) cnt.textContent = jobs.length + ' 个任务';
-    if (!jobs.length) { list.innerHTML = ''; bdmvPrevActive = {}; return; }
-    var html = '';
-    var nextActive = {};
-    for (var i = 0; i < jobs.length; i++) {
-      var j = jobs[i];
-      var st = STATUSES.indexOf(j.status) >= 0 ? j.status : 'queued';
-      var pct = Math.max(0, Math.min(100, Number(j.progress) || 0));
-      var active = bdmvIsActive(j);
-      if (active) nextActive[j.id] = true;
-      if (!active && bdmvPrevActive[j.id]) bdmvSessionExpanded[j.id] = true;
-      var folded = bdmvJobFolded(j);
-      var items = Array.isArray(j.items) ? j.items : [];
-      var foldSubCount = Array.isArray(j.subtitle_job_ids) ? j.subtitle_job_ids.length : 0;
-      html += '<article class="bdmv-job status-' + st + (folded ? ' is-folded' : '') + '" data-bdmv-id="' + esc(j.id) + '">' +
-        '<header class="bdmv-job-head' + (active ? '' : ' is-foldable') + '"' + (active ? '' : ' data-fold-id="' + esc(j.id) + '" title="' + (folded ? '点击展开这次整理的详情' : '点击收起这次整理的详情') + '"') + '><div class="bdmv-job-heading"><span class="kicker">BDMV REMUX · ' + esc(String(j.format || '').toUpperCase()) + '</span><h3>' + esc(j.title || '蓝光原盘整理') + '</h3><p title="' + esc(j.output_dir || '') + '">' + esc(j.output_dir || '') + '</p></div><span class="bdmv-status">' + esc(bdmvJobStatusText(j)) + '</span>' +
-        (active ? '' : '<button type="button" class="bdmv-fold" data-bdmv-action="toggle" data-id="' + esc(j.id) + '" aria-expanded="' + (folded ? 'false' : 'true') + '" title="' + (folded ? '展开详情' : '收起详情') + '">' + (folded ? '展开' : '收起') + '<svg aria-hidden="true"><use href="#i-chevron"></use></svg></button>') +
-        '</header>' +
-        '<div class="job-progress"><div class="progress-meta"><div class="progress-copy"><span class="stage-label">' + esc(j.stage_label || '') + '</span><span class="stage-detail">' + esc(j.detail || '') + '</span></div><span class="percent">' + Math.round(pct) + '<small>%</small></span></div><div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(pct) + '"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
-        '<div class="bdmv-job-meta"><span>共 ' + Number(j.total_count || items.length) + ' 集</span><span>已整理 ' + Number(j.done_count || 0) + ' / ' + Number(j.total_count || items.length) + '</span><span>源视频 ' + fmtBytes(j.total_bytes) + '</span>' +
-          (folded && j.after_subtitles ? '<span>' + (foldSubCount ? foldSubCount + ' 个字幕任务' : (j.subtitle_error ? '字幕未提交' : '字幕待提交')) + '</span>' : '') + '</div>';
-      if (j.after_subtitles) {
-        var subIds = Array.isArray(j.subtitle_job_ids) ? j.subtitle_job_ids : [];
-        var subTotal = Number(j.subtitle_total) || subIds.length;
-        var flowText = '';
-        if (subIds.length) flowText = '已提交 ' + subIds.length + (subTotal ? ' / ' + subTotal : '') + ' 个字幕任务';
-        else if (j.subtitle_error) flowText = j.subtitle_error;
-        else if (st === 'done') flowText = '整理完成，正在提交字幕任务…';
-        else if (st === 'cancelled' || st === 'error') flowText = '整理未完成，不提交字幕任务。';
-        else flowText = '整理完成后会自动添加字幕';
-        html += '<div class="bdmv-flow' + (j.subtitle_error ? ' is-warn' : '') + '"><span class="bdmv-flow-mark">' + icon('spark') + '</span><div><strong>' + (j.subtitle_error ? '整理后添加字幕' : '整理后自动字幕') + '</strong><span>' + esc(flowText) + '</span>' + (j.subtitle_error && subIds.length ? '<small>' + esc(j.subtitle_error) + '</small>' : '') + '</div>' + (subIds.length ? '<a class="bdmv-flow-link" href="#queueTitle">查看字幕任务 →</a>' : '') + '</div>';
-      }
-      if (j.error) html += '<div class="job-error"><strong>整理失败</strong>' + esc(j.error) + '</div>';
-      html += '<div class="bdmv-items">';
-      for (var k = 0; k < items.length; k++) {
-        var it = items[k] || {};
-        var ist = STATUSES.indexOf(it.status) >= 0 ? it.status : 'queued';
-        var ipct = Math.max(0, Math.min(100, Number(it.progress) || 0));
-        var stateLabel = ist === 'done' ? '完成 · ' + fmtBytes(it.output_size) : ist === 'running' ? Math.round(ipct) + '%' : ist === 'error' ? '失败' : ist === 'cancelled' ? '已取消' : '等待';
-        html += '<div class="bdmv-item status-' + ist + '"><span class="bdmv-item-label">' + esc(it.label || ('E' + pad2(it.number || k + 1))) + '</span><div class="bdmv-item-main"><div class="bdmv-item-head"><span title="' + esc(it.output || it.path || '') + '">' + esc(basename(it.output || it.source_name || '')) + '</span><em>' + esc(stateLabel) + '</em></div>';
-        if (ist === 'running') html += '<div class="bdmv-item-progress"><i style="width:' + ipct + '%"></i></div>';
-        if (ist === 'error' && it.error) html += '<small class="bdmv-item-error">' + esc(it.error) + '</small>';
-        html += '</div></div>';
-      }
-      html += '</div><footer class="job-foot">';
-      if (active) html += '<button class="foot-btn" type="button" data-bdmv-action="cancel" data-id="' + esc(j.id) + '"' + ((j.stage_label && j.stage_label.indexOf('取消') >= 0) ? ' disabled' : '') + '>' + icon('close') + '取消整理</button>';
-      if (st !== 'queued') html += '<button class="foot-btn" type="button" data-bdmv-action="open-folder" data-id="' + esc(j.id) + '">' + icon('folder') + '打开输出文件夹</button>';
-      if (!active) html += '<button class="foot-btn danger" type="button" data-bdmv-action="delete" data-id="' + esc(j.id) + '">' + icon('trash') + '移除记录</button>';
-      html += '</footer></article>';
+    if (!jobs.length) {
+      list.innerHTML = '';
+      bdmvPrevActive = {};
+      bdmvHistoryOpenId = null;
+      var emptyPanel = $('#bdmvHistoryPanel'), emptyList = $('#bdmvHistoryList');
+      if (emptyPanel) emptyPanel.hidden = true;
+      if (emptyList) emptyList.innerHTML = '';
+      return;
     }
+    var split = splitBdmvJobs();
+    var nextActive = {};
+    var html = '';
+    split.current.forEach(function (j) {
+      if (bdmvIsActive(j)) nextActive[j.id] = true;
+      if (!bdmvIsActive(j) && bdmvPrevActive[j.id]) bdmvSessionExpanded[j.id] = true;
+      html += bdmvJobCard(j, { foldable: true });
+    });
     list.innerHTML = html;
     bdmvPrevActive = nextActive;
+    if (bdmvHistoryOpenId && !split.history.some(function (j) { return j.id === bdmvHistoryOpenId; })) bdmvHistoryOpenId = null;
+    renderBdmvHistory(split.history);
+  }
+
+  function renderBdmvHistory(history) {
+    var panel = $('#bdmvHistoryPanel'), body = $('#bdmvHistoryBody'), list = $('#bdmvHistoryList');
+    var cnt = $('#bdmvHistoryCount'), toggle = $('#bdmvHistoryToggle'), reveal = $('#bdmvHistoryReveal');
+    if (!panel) return;
+    if (!history.length) {
+      panel.hidden = true;
+      if (body) body.hidden = true;
+      if (list) list.innerHTML = '';
+      bdmvHistoryOpenId = null;
+      return;
+    }
+    panel.hidden = false;
+    if (cnt) cnt.textContent = String(history.length);
+    if (toggle) toggle.setAttribute('aria-expanded', bdmvHistoryOpen ? 'true' : 'false');
+    if (reveal) reveal.textContent = bdmvHistoryOpen ? '收起' : '展开';
+    if (body) body.hidden = !bdmvHistoryOpen;
+    if (!bdmvHistoryOpen || !list) return;
+    var html = '';
+    history.forEach(function (j) {
+      var st = STATUSES.indexOf(j.status) >= 0 ? j.status : 'queued';
+      var open = bdmvHistoryOpenId === j.id;
+      var items = Array.isArray(j.items) ? j.items : [];
+      var totalCount = Number(j.total_count || items.length) || items.length;
+      var dateText = fmtHistoryDate(bdmvJobTime(j));
+      html += '<div class="history-entry' + (open ? ' is-open' : '') + '">' +
+        '<button type="button" class="history-row" data-bdmv-action="toggle-history-job" data-id="' + esc(j.id) + '" aria-expanded="' + (open ? 'true' : 'false') + '" aria-controls="bdmv-history-detail-' + esc(j.id) + '">' +
+        '<span class="history-pill ' + st + '">' + esc(bdmvJobStatusText(j)) + '</span>' +
+        '<span class="history-row-main"><span class="history-row-name">' + esc(j.title || '蓝光原盘整理') + '</span><span class="history-row-meta">' +
+        '<span>' + esc(String(j.format || '').toUpperCase()) + '</span>' +
+        (totalCount ? '<span>共 ' + totalCount + ' 集 · 成功 ' + Number(j.done_count || 0) + '</span>' : '') +
+        '<span>源视频 ' + fmtBytes(j.total_bytes) + '</span>' +
+        (dateText ? '<span>' + esc(dateText) + '</span>' : '') +
+        '</span></span><span class="history-row-tail">' + (open ? '收起' : '查看') + '<svg aria-hidden="true"><use href="#i-chevron"></use></svg></span></button>' +
+        (open ? '<div class="history-detail" id="bdmv-history-detail-' + esc(j.id) + '">' + bdmvJobCard(j, { foldable: false }) + '</div>' : '') +
+        '</div>';
+    });
+    list.innerHTML = html;
   }
 
   async function cancelBdmvJob(id, btn) {
@@ -1713,16 +1829,19 @@
       if (lab) lab.classList.toggle('is-selected', box.checked);
       updateBdmvSelectionUi();
     });
-    $('#bdmvJobList').addEventListener('click', function (e) {
-      var btn = e.target.closest('button[data-bdmv-action]');
-      if (btn && btn.disabled) return;
+    var bdmvBlock = $('#bdmvJobsBlock');
+    if (bdmvBlock) bdmvBlock.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-bdmv-action]');
       if (btn) {
+        if (btn.disabled) return;
         var action = btn.getAttribute('data-bdmv-action');
         var id = btn.getAttribute('data-id');
         if (action === 'cancel') cancelBdmvJob(id, btn);
         else if (action === 'open-folder') openBdmvFolder(id);
         else if (action === 'delete') deleteBdmvJob(id);
         else if (action === 'toggle') toggleBdmvFold(id);
+        else if (action === 'toggle-history') { bdmvHistoryOpen = !bdmvHistoryOpen; renderBdmvJobs(); }
+        else if (action === 'toggle-history-job') { bdmvHistoryOpenId = bdmvHistoryOpenId === id ? null : id; renderBdmvJobs(); }
         return;
       }
       var head = e.target.closest('.bdmv-job-head.is-foldable');
@@ -1764,8 +1883,13 @@
 
     function handleJobAreaClick(e) {
       var btn = e.target.closest('[data-action]');
-      if (!btn) return;
+      if (!btn) {
+        var jhead = e.target.closest('.job-head.is-foldable');
+        if (jhead) toggleJobFold(jhead.getAttribute('data-job-fold'));
+        return;
+      }
       var action = btn.getAttribute('data-action');
+      if (action === 'toggle-job') { toggleJobFold(btn.getAttribute('data-id')); return; }
       if (action === 'toggle-history') { state.historyOpen = !state.historyOpen; renderJobs(); return; }
       if (action === 'clear-history-search') {
         state.historyQuery = '';
