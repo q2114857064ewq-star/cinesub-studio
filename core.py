@@ -906,6 +906,52 @@ ASSRT_SEARCH_TTL = 7 * 24 * 3600
 ASSRT_MAX_SEARCH_BYTES = 3 * 1024 * 1024
 ASSRT_MAX_ARCHIVE_BYTES = 120 * 1024 * 1024
 ASSRT_MAX_ATTEMPTS = 3
+# Online sources are tried in the user's saved priority order.  Thunder's public
+# subtitle index returns a direct subtitle file; Assrt returns search results
+# that need a pack download.  Both are cached below data/subtitle_library.
+ONLINE_SOURCE_LABELS = {"thunder": "迅雷字幕", "assrt": "射手网(伪) Assrt"}
+DEFAULT_ONLINE_SOURCES = ("thunder", "assrt")
+_ONLINE_SOURCE_ALIASES = {"thunder": "thunder", "xunlei": "thunder", "迅雷字幕": "thunder",
+                           "assrt": "assrt", "射手网": "assrt", "射手网(伪)": "assrt",
+                           "射手网(伪) Assrt": "assrt"}
+THUNDER_API = "https://api-shoulei-ssl.xunlei.com/oracle/subtitle"
+THUNDER_LIBRARY = SUBTITLE_LIBRARY / "thunder"
+THUNDER_SEARCH_CACHE = THUNDER_LIBRARY / "_searches"
+THUNDER_SEARCH_TTL = 3 * 24 * 3600
+THUNDER_MAX_SEARCH_BYTES = 4 * 1024 * 1024
+THUNDER_MAX_SUB_BYTES = 40 * 1024 * 1024
+THUNDER_MAX_ATTEMPTS = 4
+
+
+def normalize_online_sources(value) -> list[str]:
+    """Validate/deduplicate an ordered list of enabled online subtitle sources."""
+    if isinstance(value, str):
+        parts = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        parts = list(value)
+    else:
+        raise ValueError("在线字幕源设置格式不正确")
+    out: list[str] = []
+    for raw in parts:
+        key = str(raw or "").strip().lower()
+        if not key:
+            continue
+        canonical = _ONLINE_SOURCE_ALIASES.get(key)
+        if not canonical:
+            raise ValueError("不支持的在线字幕源：" + str(raw)[:80])
+        if canonical not in out:
+            out.append(canonical)
+    return out
+
+
+def online_sources_for_settings(settings: dict) -> list[str]:
+    """Resolve the new ordered list, with backward compatibility for old jobs."""
+    if isinstance(settings, dict) and "online_subtitle_sources" in settings:
+        try:
+            return normalize_online_sources(settings.get("online_subtitle_sources"))
+        except ValueError:
+            return list(DEFAULT_ONLINE_SOURCES) if settings.get("online_subtitle_search", True) else []
+    return list(DEFAULT_ONLINE_SOURCES) if bool((settings or {}).get("online_subtitle_search", True)) else []
 _COMMON_HAN = set("的一是不了在人有我他这个们中来上大为和国地到以说时要就出会可也你对生能而子那得于着下自之年过发后作里用道行所然家种事成方多经么去法学如都同现当没动面起看定天分还进好小部其些主样理心她本前开但因只从想实日军者意无力它与长把机十民第公此已工使情明性知全三又关点正业外将两高间由问很最重并物手应战向头文体政美相见被利什二等产或新己制身果加西斯月话合回特代内信表化老给世位次度门任常先海通教儿原东声提立及比员解水名真论处走义各入几口认条平系气题活尔更别打女变四神总何电数安少报才结反受目太量再感建务做接必场件计管期市直德资命山金指克许统区保至队形社便空决治展马科司五基眼书非则听白却界达光放强即像难且权思王象完设式色路记南品住告类求据程北边死张该交规万取拉格望觉术领共确传师观清今切院让识候带导争运笑飞风步改收根干造言语")
 
 
@@ -1064,13 +1110,13 @@ def _episode_numbers(text: str) -> set[int]:
     out = set()
     # Accept "ep.01", "Ep 1", "episode 01", "S01E01" and 第1集.  The dot form
     # matters for files such as "[anti-raws] Title ep.01[BDRemux].mkv".
-    for m in re.finditer(r"s\d{1,2}\s*e\s*0*(\d{1,3})|episode\s*\.?\s*0*(\d{1,3})|\bep\s*\.?\s*0*(\d{1,3})|第\s*0*(\d{1,3})\s*[集话話]", low):
+    for m in re.finditer(r"s\d{1,2}\s*e\s*0*(\d{1,3})|episode\s*\.?\s*0*(\d{1,3})|\bep\s*\.?\s*0*(\d{1,3})|第\s*0*(\d{1,3})\s*[集话話]|\be\s*0*(\d{1,3})(?:v\d)?\b", low):
         for g in m.groups():
             if g:
                 out.add(int(g))
     for m in re.finditer(r"\[\s*0*(\d{1,3})(?:v\d)?\s*\]", low):
         out.add(int(m.group(1)))
-    for m in re.finditer(r"\s-\s*0*(\d{1,3})(?=\s|\[|$)", low):
+    for m in re.finditer(r"\s-\s*0*(\d{1,3})(?=\s|\[|\.|$)", low):
         out.add(int(m.group(1)))
     return {x for x in out if 0 < x < 1000}
 
@@ -1242,7 +1288,7 @@ def _score_subtitle_candidate(video_path: Path, duration: float, cand: dict) -> 
         hits = sorted(v for v in vt if len(v) >= 4 and v in str(path).lower())
     result["title_hits"] = hits
     ep_v = _episode_numbers(video_path.name)
-    ep_c = _episode_numbers(path.name + " " + path.parent.name)
+    ep_c = _episode_numbers(path.name + " " + path.parent.name + " " + str(cand.get("episode_hint") or ""))
     if ep_c and not ep_v:
         result.update(rejected="疑似同一系列的其他集（集数标记不匹配）")
         return result
@@ -1652,6 +1698,285 @@ def _online_candidates_from_package(pkg: dict) -> list[dict]:
     return out
 
 
+def _thunder_request(url: str, *, timeout: float = 30.0, max_bytes: int = THUNDER_MAX_SEARCH_BYTES,
+                     cancel_event=None) -> bytes:
+    """GET a Thunder subtitle API/subtitle file with browser-like headers."""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": ASSRT_USER_AGENT,
+        "Accept": "application/json,text/plain,*/*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Referer": "https://www.xunlei.com/",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            length = resp.headers.get("Content-Length")
+            if length and length.isdigit() and int(length) > max_bytes:
+                raise OnlineSubtitleError("迅雷字幕响应内容超过大小限制")
+            chunks = []
+            total = 0
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise Cancelled()
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise OnlineSubtitleError("迅雷字幕响应内容超过大小限制")
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+            if "gzip" in (resp.headers.get("Content-Encoding") or "").lower():
+                try:
+                    raw = gzip.decompress(raw)
+                except Exception as exc:
+                    raise OnlineSubtitleError("无法解压迅雷字幕响应：" + str(exc)) from exc
+            return raw
+    except urllib.error.HTTPError as exc:
+        raise OnlineSubtitleError(f"迅雷字幕服务器返回 HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise OnlineSubtitleError("连接迅雷字幕失败：" + str(exc.reason)) from exc
+    except TimeoutError as exc:
+        raise OnlineSubtitleError("连接迅雷字幕超时") from exc
+    except OSError as exc:
+        raise OnlineSubtitleError("连接迅雷字幕失败：" + str(exc)) from exc
+
+
+def _thunder_search(query: str, reporter=None, cancel_event=None) -> list[dict]:
+    """Search Thunder's public subtitle index, caching successful responses for 3 days."""
+    key = hashlib.sha1(query.encode("utf-8")).hexdigest()[:20]
+    cache = THUNDER_SEARCH_CACHE / (key + ".json")
+    cached = None
+    try:
+        if cache.is_file() and cache.stat().st_size < 4 * 1024 * 1024:
+            obj = json.loads(cache.read_text("utf-8"))
+            if obj.get("query") == query:
+                cached = obj
+    except Exception:
+        cached = None
+    if cached and time.time() - float(cached.get("fetched_at_ts") or 0) < THUNDER_SEARCH_TTL:
+        return list(cached.get("results") or [])
+    url = THUNDER_API + "?" + urllib.parse.urlencode({"name": query})
+    try:
+        raw = _thunder_request(url, timeout=30, max_bytes=THUNDER_MAX_SEARCH_BYTES, cancel_event=cancel_event)
+        obj = json.loads(raw.decode("utf-8-sig", "replace"))
+        if int(obj.get("code") or 0) != 0:
+            raise OnlineSubtitleError("迅雷字幕接口返回错误：" + str(obj.get("msg") or obj.get("message") or obj.get("code"))[:120])
+        results = [dict(x) for x in (obj.get("data") or []) if isinstance(x, dict)]
+        try:
+            THUNDER_SEARCH_CACHE.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({
+                "query": query, "url": url, "fetched_at": iso_now(), "fetched_at_ts": time.time(),
+                "results": results,
+            }, ensure_ascii=False), "utf-8")
+        except OSError:
+            pass
+        return results
+    except Cancelled:
+        raise
+    except Exception as exc:
+        if cached:
+            if reporter:
+                reporter.log("迅雷字幕在线刷新失败，暂用已缓存的搜索结果：" + str(exc)[:140], "warn")
+            return list(cached.get("results") or [])
+        raise
+
+
+def _thunder_rank_results(results: list[dict], query: str, duration: float = 0) -> list[dict]:
+    """Prefer clearly Simplified-Chinese ASS/SRT whose duration matches the video."""
+    ranked = []
+    tokens = [t for t in _title_tokens(query) if len(t) >= 2]
+    for item in results:
+        r = dict(item)
+        url = str(r.get("url") or "").strip()
+        if not re.match(r"^https?://", url, re.I):
+            continue
+        ext = str(r.get("ext") or "").strip().lower().lstrip(".")
+        if not ext:
+            ext = Path(urllib.parse.urlparse(url).path).suffix.lower().lstrip(".")
+        if ext not in ("ass", "ssa", "srt", "vtt"):
+            continue
+        raw_langs = r.get("languages")
+        if isinstance(raw_langs, (list, tuple)):
+            langs = " ".join(str(x) for x in raw_langs if x)
+        else:
+            langs = str(raw_langs or "")
+        name = str(r.get("name") or "")
+        simple = str(r.get("simple_name") or "")
+        low = (name + " " + simple).lower()
+        simp = any(k in langs for k in ("简", "简中", "简体")) or any(k in low for k in (
+            "chs", "简体", "简中", "简日", "简繁", ".sc.", "sc.", "gb]"))
+        if not simp:
+            continue
+        priority = 0.0
+        if "简" in langs:
+            priority += 30
+        if "双语" in langs or "简日" in low or "中日" in low or "双语" in low:
+            priority += 12
+        if ext in ("ass", "ssa"):
+            priority += 12
+        elif ext == "srt":
+            priority += 4
+        if any(k in low for k in ("vcb-studio", "ma10p", "bdrip", "blu-ray", "bluray", "1080p")):
+            priority += 6
+        try:
+            dur_ms = float(r.get("duration") or 0)
+        except (TypeError, ValueError):
+            dur_ms = 0.0
+        if duration > 0 and dur_ms > 0:
+            diff = abs(dur_ms / 1000.0 - duration)
+            if diff <= 1.5:
+                priority += 20
+            elif diff <= 3:
+                priority += 15
+            elif diff <= 6:
+                priority += 8
+            elif diff <= 20:
+                priority += 3
+            elif diff > 120:
+                priority -= 30
+        priority += min(36, sum(12 for t in tokens if t in low))
+        r["priority"] = round(priority, 1)
+        ranked.append(r)
+    ranked.sort(key=lambda x: (-x.get("priority", 0), str(x.get("name") or "")))
+    return ranked
+
+
+def _thunder_materialize(item: dict, reporter=None, cancel_event=None) -> Path:
+    """Download one Thunder subtitle to data/subtitle_library/thunder/<gcid>/ and reuse it."""
+    gcid = str(item.get("gcid") or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{20,64}", gcid):
+        raise OnlineSubtitleError("迅雷字幕候选编号无效")
+    url = str(item.get("url") or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        raise OnlineSubtitleError("迅雷字幕候选没有下载地址")
+    ext = str(item.get("ext") or "").strip().lower().lstrip(".")
+    if not ext:
+        ext = Path(urllib.parse.urlparse(url).path).suffix.lower().lstrip(".")
+    if ext not in ("ass", "ssa", "srt", "vtt"):
+        raise OnlineSubtitleError("迅雷字幕候选格式不支持：" + ext)
+    suffix = "." + ext
+    raw_name = str(item.get("name") or ("thunder_" + gcid + suffix))
+    safe_name = Path(raw_name).name
+    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", safe_name).strip().rstrip(".")
+    safe_name = (Path(safe_name).stem[:100] + suffix) if safe_name else ("thunder_" + gcid + suffix)
+    folder = THUNDER_LIBRARY / gcid.lower()
+    target = folder / safe_name
+    try:
+        if target.is_file() and target.stat().st_size > 0:
+            return target
+    except OSError:
+        pass
+    folder.mkdir(parents=True, exist_ok=True)
+    if reporter:
+        reporter.log("正在从迅雷字幕下载候选：" + safe_name[:100])
+    raw = _thunder_request(url, timeout=60, max_bytes=THUNDER_MAX_SUB_BYTES, cancel_event=cancel_event)
+    if len(raw) < 100:
+        raise OnlineSubtitleError("迅雷字幕返回的字幕文件为空")
+    part = folder / ("download-" + uuid.uuid4().hex[:8] + ".part")
+    try:
+        part.write_bytes(raw)
+        os.replace(part, target)
+        meta = dict(item)
+        meta.update({"gcid": gcid, "cached_at": iso_now(), "cached_file": safe_name})
+        (folder / "source.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    finally:
+        try:
+            if part.exists():
+                part.unlink()
+        except OSError:
+            pass
+    return target
+
+
+def _find_best_thunder_candidate(video_path: Path, probe: dict, reporter, cancel_event,
+                                  queries: list[str] | None = None,
+                                  preferred_group: str | None = None) -> dict | None:
+    """Search Thunder, download up to a few subtitle files, and return the best aligned candidate."""
+    duration = float(probe.get("duration") or 0)
+    if queries is None:
+        queries = _online_search_queries(video_path)
+    if not queries:
+        return None
+    label = ONLINE_SOURCE_LABELS["thunder"]
+    seen = set()
+    for qi, query in enumerate(queries):
+        if reporter:
+            reporter.check_cancel()
+            reporter.progress(2.8 + qi * 0.2, stage="subtitle_search", detail="迅雷字幕在线搜索：" + query)
+            reporter.log("迅雷字幕 · 搜索「" + query + "」")
+        try:
+            results = _thunder_search(query, reporter=reporter, cancel_event=cancel_event)
+        except Cancelled:
+            raise
+        except Exception as exc:
+            if reporter:
+                reporter.log("迅雷字幕在线搜索失败：" + str(exc)[:200], "warn")
+            continue
+        if not results:
+            if reporter:
+                reporter.log("迅雷字幕没有返回匹配的字幕。", "warn")
+            continue
+        ranked = _thunder_rank_results(results, query, duration)
+        if not ranked:
+            if reporter:
+                reporter.log(f"迅雷字幕返回 {len(results)} 条结果，但没有标明简体中文的可用候选。", "warn")
+            continue
+        if reporter:
+            reporter.log(f"迅雷字幕返回 {len(results)} 条结果，优先考虑简体 / 双语 ASS、时长匹配的候选。")
+        scored = []
+        for item in ranked[:THUNDER_MAX_ATTEMPTS]:
+            if reporter:
+                reporter.check_cancel()
+            gcid = str(item.get("gcid") or "")
+            if not gcid or gcid in seen:
+                continue
+            seen.add(gcid)
+            try:
+                sub_path = _thunder_materialize(item, reporter=reporter, cancel_event=cancel_event)
+            except Cancelled:
+                raise
+            except Exception as exc:
+                if reporter:
+                    reporter.log("迅雷字幕候选下载失败：" + str(exc)[:200], "warn")
+                continue
+            name = str(item.get("name") or sub_path.name)
+            simple = str(item.get("simple_name") or "")
+            group = _fansub_label(name)
+            credit = group + " · " + label
+            hint = "在线首选源 · 迅雷字幕 · " + (simple or name)[:120]
+            cand = {
+                "path": str(sub_path), "name": name, "origin": "在线首选 · 迅雷字幕",
+                "online_source": True, "title_hint": name + " " + simple + " " + query,
+                "episode_hint": name + " " + simple, "quality_bonus": 0.0, "hint": hint,
+                "source_credit": credit, "subtitle_group": credit,
+                "source_note": ("迅雷字幕 · " + simple + ("「" + name + "」" if simple and name != simple else "")
+                                + " · gcid " + gcid + " · 缓存于 data\\subtitle_library\\thunder\\" + gcid.lower()),
+                "online_info": {"source": "迅雷字幕", "id": gcid, "title": name,
+                                 "simple_name": simple, "url": str(item.get("url") or ""),
+                                 "query": query},
+            }
+            result = _score_subtitle_candidate(video_path, duration, cand)
+            if result.get("rejected"):
+                if reporter:
+                    reporter.log("迅雷字幕候选未采用：" + name[:100] + " · " + str(result["rejected"])[:100], "warn")
+                continue
+            scored.append(result)
+        if scored:
+            scored.sort(key=lambda x: (-x.get("score", 0), x.get("coverage", 0)))
+            if preferred_group:
+                same = [s for s in scored if (s.get("subtitle_group") or "") == preferred_group]
+                if same:
+                    if reporter:
+                        reporter.log(f"同批已选字幕来源：{preferred_group}，本集沿用同一来源。")
+                    scored = same
+            best = scored[0]
+            if reporter:
+                reporter.log("迅雷字幕命中：" + best["name"] + " · 中文 " + str(best.get("chinese_events", 0))
+                             + " 条 · 对齐前覆盖 " + str(round(float(best.get("coverage") or 0) * 100)) + "%")
+            return best
+    return None
+
+
 def _online_search_queries(video_path: Path) -> list[str]:
     def clean(raw: str) -> str:
         s = str(raw or "")
@@ -1663,10 +1988,13 @@ def _online_search_queries(video_path: Path) -> list[str]:
 
     out = []
     seen = set()
+    blocked = {"字幕工坊", "bdmv整理", "字幕工坊bdmv整理", "bdmv", "字幕", "字幕文件", "subs",
+               "subtitle", "subtitles", "字幕库", "视频", "video", "videos", "movie", "movies",
+               "新建文件夹", "newfolder", "downloads", "download", "output", "out"}
     def add(q: str) -> None:
         q = q.strip()
         k = re.sub(r"\W+", "", q).lower()
-        if len(k) >= 2 and k not in seen:
+        if len(k) >= 2 and k not in blocked and k not in seen:
             seen.add(k)
             out.append(q)
 
@@ -1679,12 +2007,13 @@ def _online_search_queries(video_path: Path) -> list[str]:
                 add(q)
     return out[:2]
 
-
-def find_best_online_candidate(video_path: Path, probe: dict, reporter, cancel_event,
-                               preferred_group: str | None = None) -> dict | None:
-    """Search Assrt first, cache/download returned packs, then score their subtitles."""
+def _find_best_assrt_candidate(video_path: Path, probe: dict, reporter, cancel_event,
+                                 preferred_group: str | None = None,
+                                 queries: list[str] | None = None) -> dict | None:
+    """Search only Assrt, cache/download returned packs, then score their subtitles."""
     duration = float(probe.get("duration") or 0)
-    queries = _online_search_queries(video_path)
+    if queries is None:
+        queries = _online_search_queries(video_path)
     if not queries:
         if reporter:
             reporter.log("无法从文件名提取可用的片名关键词，跳过在线搜索。", "warn")
@@ -1761,6 +2090,60 @@ def find_best_online_candidate(video_path: Path, probe: dict, reporter, cancel_e
     return None
 
 
+
+
+def find_best_online_candidate(video_path: Path, probe: dict, reporter, cancel_event,
+                               preferred_group: str | None = None,
+                               sources: list[str] | None = None) -> dict | None:
+    """Try each enabled online provider in saved priority order, with real fallback."""
+    if sources is None:
+        order = list(DEFAULT_ONLINE_SOURCES)
+    else:
+        try:
+            order = normalize_online_sources(sources)
+        except ValueError:
+            order = list(DEFAULT_ONLINE_SOURCES)
+    if not order:
+        if reporter:
+            reporter.log("没有启用在线字幕源，跳过在线搜索。")
+        return None
+    queries = _online_search_queries(video_path)
+    if not queries:
+        if reporter:
+            reporter.log("无法从文件名提取可用的片名关键词，跳过在线搜索。", "warn")
+        return None
+    for i, source in enumerate(order):
+        label = ONLINE_SOURCE_LABELS.get(source, source)
+        if reporter:
+            reporter.check_cancel()
+            reporter.progress(2.5, stage="subtitle_search",
+                              detail=f"在线字幕源 {i + 1}/{len(order)}：{label} 搜索中…")
+            reporter.log(f"在线来源优先级 {i + 1}/{len(order)}：{label}")
+        best = None
+        try:
+            if source == "thunder":
+                best = _find_best_thunder_candidate(video_path, probe, reporter, cancel_event,
+                                                     queries=queries, preferred_group=preferred_group)
+            elif source == "assrt":
+                best = _find_best_assrt_candidate(video_path, probe, reporter, cancel_event,
+                                                   preferred_group=preferred_group, queries=queries)
+        except Cancelled:
+            raise
+        except Exception as exc:
+            if reporter:
+                reporter.log(f"{label} 搜索出错：{str(exc)[:180]}", "warn")
+            best = None
+        if best:
+            if reporter:
+                reporter.log(f"在线来源命中（优先级 {i + 1}/{len(order)}）：{label} · {best.get('name', '')}")
+            return best
+        if reporter:
+            reporter.log(f"{label} 未找到可用字幕。", "warn")
+            if i + 1 < len(order):
+                reporter.log("自动切换到下一个在线来源：" + ONLINE_SOURCE_LABELS.get(order[i + 1], order[i + 1]) + "。")
+    if reporter:
+        reporter.log("所有在线字幕源均未找到适配字幕，继续查找本机字幕库与内封字幕轨。", "warn")
+    return None
 
 def _as_alignment_input(subtitle_path: Path, workdir: Path) -> Path:
     """alass has trouble with long/unicode subtitle arguments; work from an ASCII temp path."""
@@ -1842,19 +2225,22 @@ def _try_reuse_fansub(job_id: str, video_path: Path, settings: dict, reporter, c
             reporter.log("目标语言不是简体中文，不复用中文字幕；改用本地 AI 生成 " + target["label"] + "。")
             return False
         preferred_group = settings.get("preferred_subtitle_group") or None
-        online_flag = bool(settings.get("online_subtitle_search", True))
+        sources = online_sources_for_settings(settings)
         best = None
-        if online_flag:
-            reporter.progress(2.5, stage="subtitle_search", detail="射手网(伪) Assrt 在线首选源搜索中…")
-            reporter.log("在线首选源已开启：先查射手网(伪) Assrt，再查本机字幕库与内封字幕轨。")
+        if sources:
+            chain = " → ".join(ONLINE_SOURCE_LABELS[x] for x in sources)
+            reporter.progress(2.5, stage="subtitle_search", detail="在线字幕源搜索中：" + chain)
+            reporter.log("在线来源按优先级搜索：" + chain + "（逐个回退）；之后查本机字幕库与内封字幕轨。")
             try:
                 best = find_best_online_candidate(video_path, probe, reporter, cancel_event,
-                                                  preferred_group=preferred_group)
+                                                  preferred_group=preferred_group, sources=sources)
             except Cancelled:
                 raise
             except Exception as exc:
-                reporter.log("在线首选源搜索出错：" + str(exc)[:200] + "；继续查找本机字幕。", "warn")
+                reporter.log("在线字幕源搜索出错：" + str(exc)[:200] + "；继续查找本机字幕。", "warn")
                 best = None
+        else:
+            reporter.log("未启用在线字幕源，只查本机字幕库与内封字幕轨。")
         if not best:
             reporter.progress(2.5, stage="subtitle_search", detail="查找现成字幕组译文：内封 / 同目录 / 字幕库")
             reporter.log("继续查找本机现成中文字幕：检查内封字幕轨、视频同目录与 data\\subtitle_library。")
@@ -2366,9 +2752,9 @@ def _finish_subtitles(job_id: str, video_path: Path, cues: list[dict], language_
     if isinstance(online, dict) and online.get("source"):
         info_lines.append("在线首选源：" + str(online.get("source")))
         if online.get("title"):
-            info_lines.append("Assrt 条目：" + str(online.get("id") or "") + " · " + str(online.get("title")))
+            info_lines.append("在线条目：" + str(online.get("id") or "") + " · " + str(online.get("title")))
         if online.get("url"):
-            info_lines.append("条目页面：" + str(online.get("url")))
+            info_lines.append("在线条目链接：" + str(online.get("url")))
         info_lines.append("版权提示：在线字幕仅供个人学习与本地字幕制作，请勿商用；版权归字幕组与原作者所有。")
     info_lines.append("目标译文：" + target_label)
     if job_now.get("fansub_manual"):
@@ -2433,6 +2819,7 @@ def resume_pipeline(job_id: str, reporter, cancel_event) -> None:
     translate = bool(settings.get("translate", True))
     translate_model = (settings.get("ollama_model") or "").strip() or DEFAULT_TRANSLATION_MODEL
     glossary = settings.get("glossary") or ""
+    target = target_info(settings.get("target_language") or DEFAULT_TARGET_LANGUAGE)
     workdir = WORK_DIR / job_id
     workdir.mkdir(parents=True, exist_ok=True)
     started = time.time()
@@ -2456,7 +2843,14 @@ def resume_pipeline(job_id: str, reporter, cancel_event) -> None:
                           reused_subtitle=True, aligned_ass=aligned_prev)
         return
 
-    reporter.update(cue_count=len(cues), translated=None, translation_skipped_reason="")
+    local_credit = "本机 AI · Whisper 语音识别"
+    if translate:
+        local_credit += f" + Ollama {translate_model} {target['label']}翻译"
+    else:
+        local_credit += "（仅原文）"
+    reporter.update(subtitle_source="local_ai", subtitle_credit=local_credit,
+                    subtitle_group="本地 AI", target_language=target["value"],
+                    cue_count=len(cues), translated=None, translation_skipped_reason="")
     reporter.progress(69.5, stage="asr_done", detail=f"复用 {len(cues)} 条已识别字幕")
     reporter.log(f"语音识别结果已保留：复用 {len(cues)} 条字幕，跳过识别阶段。")
     _finish_subtitles(job_id, video_path, cues, detected, translate, translate_model,

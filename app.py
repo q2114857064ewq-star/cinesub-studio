@@ -26,15 +26,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import core
+import bdmv
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
 DATA_DIR = core.DATA_DIR
 WORK_DIR = core.WORK_DIR
 JOBS_FILE = DATA_DIR / "jobs.json"
+BDMV_JOBS_FILE = DATA_DIR / "bdmv_jobs.json"
 APP_ID = "subtitle-studio"
 APP_NAME = "字幕工坊"
-VERSION = "2.2.0"
+VERSION = "2.6.1"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".m2ts", ".flv", ".wmv"}
 OUTPUT_MODES = ("subtitles", "mux", "burn_zh", "burn_bilingual", "burn_source")
@@ -45,7 +47,7 @@ MODEL_TIERS = [
     {"vram_gb": 8, "name": "轻量 · 8 GB 显存", "model": "qwen3:8b-q4_K_M", "size_gb": 4.9,
      "note": "8 GB 级显卡可用的 Qwen3 8B，速度最快，适合轻量电脑。"},
     {"vram_gb": 16, "name": "均衡 · 16 GB 显存", "model": "qwen3.8:27b", "size_gb": 16.5,
-     "note": "均衡推荐档：Qwen3.8 27B Q4 量化，质量与速度的均衡之选。"},
+     "note": "本机默认档（已安装）：Qwen3.8 27B Q4 量化，质量与速度的均衡之选。"},
     {"vram_gb": 24, "name": "进阶 · 24 GB 显存", "model": "qwen3:32b-q4_K_M", "size_gb": 18.8,
      "note": "Qwen3 32B 稠密模型，语义推理更强，适合 24 GB 显存。"},
     {"vram_gb": 32, "name": "旗舰 · 32 GB 显存", "model": "qwen3.8:27b-q8_0", "size_gb": 27.9,
@@ -58,6 +60,7 @@ STAGE_LABELS = {
     "asr_load": "加载识别模型", "asr": "语音识别", "asr_done": "语音识别完成",
     "translate": "翻译字幕", "write": "写入字幕", "finish": "整理结果", "done": "完成",
     "mux": "无损封装", "burn": "硬压字幕", "error": "失败", "cancelled": "已取消",
+    "bdmv_remux": "整理视频",
 }
 
 
@@ -90,7 +93,11 @@ class AppState:
         self.queue: queue.Queue = queue.Queue()
         self.events: dict[str, threading.Event] = {}
         self.load_warning = ""
+        self.bdmv_jobs: dict[str, dict] = {}
+        self.bdmv_order: list[str] = []
+        self.bdmv_load_warning = ""
         self._load()
+        self._load_bdmv()
 
     def _load(self):
         if not JOBS_FILE.is_file():
@@ -169,6 +176,70 @@ class AppState:
     def get_job_copy(self, job_id):
         with self.lock:
             j = self.jobs.get(job_id)
+            return copy.deepcopy(j) if j else None
+
+    # --- BDMV 整理任务（与字幕任务分开存放，不影响原有字幕记录） ---
+    def _load_bdmv(self):
+        if not BDMV_JOBS_FILE.is_file():
+            return
+        try:
+            payload = json.loads(BDMV_JOBS_FILE.read_text(encoding="utf-8"))
+            jobs = payload.get("jobs") if isinstance(payload, dict) else None
+            if not isinstance(jobs, list):
+                raise ValueError("bdmv_jobs.json 格式不正确")
+        except Exception as e:
+            self.bdmv_load_warning = "无法读取 BDMV 整理历史：" + str(e)
+            print("[state]", self.bdmv_load_warning)
+            return
+        changed = False
+        for j in jobs:
+            if not isinstance(j, dict) or not j.get("id") or j["id"] in self.bdmv_jobs:
+                continue
+            j.setdefault("items", [])
+            j.setdefault("logs", [])
+            j.setdefault("progress", 0)
+            j.setdefault("error", "")
+            self.bdmv_jobs[j["id"]] = j
+            self.bdmv_order.append(j["id"])
+            if j.get("status") in ("queued", "running"):
+                j["status"] = "error"
+                j["stage"] = "error"
+                j["stage_label"] = "已中断"
+                j["detail"] = "应用上次关闭时 BDMV 整理尚未完成"
+                j["error"] = "应用重启前 BDMV 整理任务未完成，请重新扫描后提交。"
+                j["finished_at"] = core.iso_now()
+                j["updated_at"] = core.iso_now()
+                j.setdefault("logs", []).append({"time": now_clock(), "level": "warn", "msg": "应用重启，未完成的 BDMV 整理已中断。"})
+                for item in j.get("items") or []:
+                    if isinstance(item, dict) and item.get("status") in ("queued", "running"):
+                        item["status"] = "error"
+                        item["error"] = "应用重启，整理中断。"
+                changed = True
+        if changed:
+            self.save_bdmv_locked()
+
+    def save_bdmv_locked(self):
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "version": 1,
+                "app": APP_ID,
+                "saved_at": core.iso_now(),
+                "jobs": [self.bdmv_jobs[i] for i in self.bdmv_order if i in self.bdmv_jobs],
+            }
+            tmp = BDMV_JOBS_FILE.with_name(BDMV_JOBS_FILE.name + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            os.replace(tmp, BDMV_JOBS_FILE)
+        except Exception as e:
+            print("[state] 保存 BDMV 整理状态失败:", e)
+
+    def bdmv_jobs_snapshot(self):
+        with self.lock:
+            return [copy.deepcopy(self.bdmv_jobs[i]) for i in reversed(self.bdmv_order) if i in self.bdmv_jobs]
+
+    def get_bdmv_copy(self, job_id):
+        with self.lock:
+            j = self.bdmv_jobs.get(job_id)
             return copy.deepcopy(j) if j else None
 
 
@@ -300,6 +371,12 @@ def make_job(state: AppState, payload: dict) -> dict:
         online_subtitle_search = online_raw.strip().lower() not in ("0", "false", "no", "off", "")
     else:
         online_subtitle_search = bool(online_raw)
+    if "online_subtitle_sources" in raw_settings:
+        online_subtitle_sources = core.normalize_online_sources(raw_settings.get("online_subtitle_sources"))
+    else:
+        # Backward compatibility for callers that only send the old boolean.
+        online_subtitle_sources = list(core.DEFAULT_ONLINE_SOURCES) if online_subtitle_search else []
+    online_subtitle_search = bool(online_subtitle_sources)
     try:
         target_language = core.normalize_target_language(raw_settings.get("target_language") or core.DEFAULT_TARGET_LANGUAGE)
     except ValueError as e:
@@ -346,6 +423,7 @@ def make_job(state: AppState, payload: dict) -> dict:
         "model": model,
         "subtitle_mode": subtitle_mode,
         "online_subtitle_search": online_subtitle_search,
+        "online_subtitle_sources": online_subtitle_sources,
         "translate": bool(raw_settings.get("translate", True)),
         "ollama_model": str(raw_settings.get("ollama_model") or core.DEFAULT_TRANSLATION_MODEL).strip()[:160] or core.DEFAULT_TRANSLATION_MODEL,
         "glossary": str(raw_settings.get("glossary") or "")[:20000],
@@ -356,6 +434,8 @@ def make_job(state: AppState, payload: dict) -> dict:
         "batch_label": str(raw_settings.get("batch_label") or "").strip()[:200],
         "preferred_subtitle_group": str(raw_settings.get("preferred_subtitle_group") or "").strip()[:200],
     }
+    if subtitle_mode == "auto" and not settings["translate"] and not manual_subtitle:
+        raise ValueError("已关闭本地 AI 翻译：在线字幕没有命中时只能得到原文字幕。请先开启「本地 AI 翻译兜底」；如果只需要原文字幕，请关闭「优先套用现成字幕组译文」。")
     job_id = uuid.uuid4().hex[:12]
     now = core.iso_now()
     job = {
@@ -541,6 +621,100 @@ def resume_job(state: AppState, job_id: str) -> dict:
         state.save_locked()
         snapshot = copy.deepcopy(job)
     state.queue.put({"kind": "resume", "job_id": job_id})
+    return snapshot
+
+
+def repair_translation_job(state: AppState, job_id: str) -> dict:
+    """Re-enable translation and requeue a source-only job without rerunning ASR.
+
+    Completed jobs reuse their saved cues (only translation/export runs again).
+    Jobs interrupted without cues are reprocessed from the video. The remuxed
+    MKV is never touched.  Source-only exports are archived before rebuilding
+    so the repaired job keeps its original .subtitle-studio output names.
+    """
+    with state.lock:
+        job = state.jobs.get(job_id)
+        if not job:
+            raise LookupError("任务不存在")
+        if job.get("status") in ("queued", "running"):
+            raise ValueError("任务仍在处理，请等待后再补齐翻译。")
+        st = job.get("status")
+        settings = job.setdefault("settings", {})
+        cues = job.get("cues") or []
+        if st == "done":
+            if job.get("translated") is not False or job.get("subtitle_source") != "local_ai":
+                raise ValueError("这条已完成任务已有译文，无需补齐翻译。")
+            if not cues:
+                raise ValueError("这条任务没有可复用的语音识别结果。")
+        elif st in ("error", "cancelled"):
+            if settings.get("translate", True) is not False or job.get("translated") is True:
+                raise ValueError("这个任务已开启翻译，请直接使用“继续生成 / 重新生成”。")
+        else:
+            raise ValueError("当前任务状态不能补齐翻译。")
+
+        settings["translate"] = True
+        job["translation_skipped_reason"] = ""
+        job["translated"] = None
+        job["finish_note"] = ""
+        for cue in cues:
+            cue["zh"] = ""
+        if st == "done":
+            # Move source-only exports out of the way first.  allocate_output_paths
+            # otherwise picks a new -2 tag and leaves duplicate old subtitles.
+            backup_dir = DATA_DIR / "superseded_source_only" / job_id
+            moved = 0
+            for key in ("source_srt", "source_ass", "source_info"):
+                old = Path(str((job.get("outputs") or {}).get(key) or ""))
+                if old.is_file():
+                    backup_dir.mkdir(parents=True, exist_ok=True)
+                    dest = backup_dir / old.name
+                    if dest.exists():
+                        dest = backup_dir / (old.stem + "-" + uuid.uuid4().hex[:6] + old.suffix)
+                    shutil.move(str(old), str(dest))
+                    moved += 1
+            if moved:
+                job["translation_repair_backup_dir"] = str(backup_dir)
+                state.add_log_locked(job, f"旧原文输出已归档到：{backup_dir}", "info")
+            # A completed source-only mux would block postprocess_request from
+            # running again. Rename that derived file beside itself so the new
+            # translated mux can reuse the same name without copying gigabytes
+            # across volumes. The next completion auto-queues a fresh mux.
+            archived_extras = []
+            for ekey, ex in list((job.get("extras") or {}).items()):
+                if not isinstance(ex, dict) or not ex.get("output"):
+                    continue
+                old_extra = Path(str(ex["output"]))
+                if not old_extra.is_file():
+                    continue
+                elabel = "原文旧版-后处理"
+                dest_extra = old_extra.with_name(old_extra.stem + elabel + old_extra.suffix)
+                n = 2
+                while dest_extra.exists():
+                    dest_extra = old_extra.with_name(old_extra.stem + elabel + f"-{n}" + old_extra.suffix)
+                    n += 1
+                old_extra.replace(dest_extra)
+                archived_extras.append({"key": ekey, "from": str(old_extra), "to": str(dest_extra)})
+            if archived_extras:
+                job["translation_repair_archived_extras"] = archived_extras
+                state.add_log_locked(job, f"旧原文后处理成片已改名归档：{archived_extras[-1]['to']}", "info")
+            job["extras"] = {}
+        job["outputs"] = {}
+        job["status"] = "queued"
+        job["stage"] = "queued"
+        job["stage_label"] = "排队中"
+        job["detail"] = "已开启本地 AI 翻译，等待继续生成…"
+        job["progress"] = 0
+        job["error"] = ""
+        job["finished_at"] = None
+        job["updated_at"] = core.iso_now()
+        state.events[job_id] = threading.Event()
+        if cues:
+            state.add_log_locked(job, f"已开启本地 AI 翻译：复用 {len(cues)} 条已识别字幕补齐中文，不会重新识别音频。", "info")
+        else:
+            state.add_log_locked(job, "已开启本地 AI 翻译：重新处理这集并生成中文字幕。", "info")
+        state.save_locked()
+        snapshot = copy.deepcopy(job)
+    state.queue.put({"kind": "resume" if cues else "pipeline", "job_id": job_id})
     return snapshot
 
 
@@ -741,6 +915,473 @@ def _execute_extra(state: AppState, job_id: str, extra_key: str) -> None:
         cleanup_workdir(job_id)
 
 
+# ---------------------------------------------------------------------------
+# BDMV 蓝光原盘整理：扫描候选正片，无损封装 MKV / 兼容 MP4
+# ---------------------------------------------------------------------------
+def _bdmv_bool(value, default=True):
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() not in ("0", "false", "no", "off", "")
+    return bool(value)
+
+
+def _normalize_bdmv_subtitle_settings(raw) -> dict:
+    """Validate the subtitle settings saved on a BDMV job before any remux starts."""
+    if not isinstance(raw, dict):
+        raise ValueError("自动字幕设置格式不正确。")
+    lang = str(raw.get("language") or "auto")
+    if lang not in core.WHISPER_LANGS:
+        raise ValueError("不支持的语音语言：" + lang)
+    subtitle_mode = str(raw.get("subtitle_mode") or "auto").lower()
+    if subtitle_mode not in ("auto", "local"):
+        raise ValueError("不支持的字幕来源选项：" + subtitle_mode)
+    try:
+        target_language = core.normalize_target_language(raw.get("target_language") or core.DEFAULT_TARGET_LANGUAGE)
+    except ValueError as e:
+        raise ValueError(str(e)) from e
+    output_mode = str(raw.get("output_mode") or "subtitles").lower()
+    if output_mode not in OUTPUT_MODES:
+        raise ValueError("不支持的字幕成品方式：" + output_mode)
+    model_ids = [m["id"] for m in core.list_local_models()]
+    model = str(raw.get("model") or (model_ids[0] if model_ids else "large-v3"))
+    if subtitle_mode == "local" and model not in model_ids:
+        raise ValueError("本地没有可用的 Whisper 模型：" + model)
+    online_raw = _bdmv_bool(raw.get("online_subtitle_search"), True)
+    if "online_subtitle_sources" in raw:
+        online_sources = core.normalize_online_sources(raw.get("online_subtitle_sources"))
+    else:
+        online_sources = list(core.DEFAULT_ONLINE_SOURCES) if online_raw else []
+    settings = {
+        "language": lang,
+        "model": model,
+        "subtitle_mode": subtitle_mode,
+        "online_subtitle_search": bool(online_sources),
+        "online_subtitle_sources": online_sources,
+        "translate": bool(raw.get("translate", True)),
+        "ollama_model": str(raw.get("ollama_model") or core.DEFAULT_TRANSLATION_MODEL).strip()[:160] or core.DEFAULT_TRANSLATION_MODEL,
+        "glossary": str(raw.get("glossary") or "")[:20000],
+        "target_language": target_language,
+        "output_mode": output_mode,
+    }
+    if not settings["translate"]:
+        # “整理后直接添加字幕” must never silently produce source-only subtitles.
+        # Users who only want the videos can choose “仅整理视频”.  Fansub reuse
+        # still wins when translation is enabled, so enabling it costs nothing
+        # when an existing Chinese subtitle is available.
+        raise ValueError("已关闭本地 AI 翻译：整理完成后只能得到原文字幕。请先开启「AI 翻译为简体中文」，或改选「仅整理视频」。")
+    return settings
+
+
+def make_bdmv_job(state: AppState, body: dict) -> dict:
+    fmt = str(body.get("format") or "mkv").lower()
+    if fmt not in ("mkv", "mp4"):
+        raise ValueError("输出格式只能是 MKV 或 MP4。")
+    after_subtitles = _bdmv_bool(body.get("after_subtitles"), False)
+    subtitle_settings = {}
+    if after_subtitles:
+        subtitle_settings = _normalize_bdmv_subtitle_settings(body.get("subtitle_settings") or {})
+    raw_eps = body.get("episodes")
+    if not isinstance(raw_eps, list) or not raw_eps:
+        raise ValueError("请先扫描 BDMV，并至少选择一集要整理的正片。")
+    if len(raw_eps) > 200:
+        raise ValueError("一次最多整理 200 集。")
+    normalized = []
+    for i, ep in enumerate(raw_eps):
+        if isinstance(ep, str):
+            pstr, number = ep, i + 1
+        elif isinstance(ep, dict):
+            pstr = ep.get("path")
+            number = ep.get("number", i + 1)
+        else:
+            raise ValueError("选集数据格式不正确。")
+        if not pstr:
+            raise ValueError("选集缺少视频路径。")
+        p = Path(os.path.expandvars(str(pstr).strip().strip('"'))).expanduser().resolve()
+        if p.suffix.lower() != ".m2ts" or not p.is_file():
+            raise ValueError("找不到 BDMV 视频流：" + str(p))
+        try:
+            number = int(number)
+        except (TypeError, ValueError):
+            number = i + 1
+        normalized.append((p, number))
+
+    source_raw = str(body.get("source") or "").strip().strip('"')
+    if source_raw:
+        source = Path(os.path.expandvars(source_raw)).expanduser().resolve()
+        if not source.exists():
+            raise ValueError("找不到原盘来源：" + str(source))
+    else:
+        source = normalized[0][0].parent.parent.parent
+
+    out_raw = str(body.get("output_dir") or "").strip().strip('"')
+    if out_raw:
+        out_dir = Path(os.path.expandvars(out_raw)).expanduser().resolve()
+    else:
+        out_dir = source / "字幕工坊" / "BDMV整理"
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ValueError("无法创建输出文件夹：" + str(exc)) from exc
+    ok_write, reason = core._can_write_directory(out_dir)
+    if not ok_write:
+        raise ValueError("输出文件夹不可写：" + (reason or str(out_dir)))
+
+    series_raw = str(body.get("series_name") or "").strip() or source.name
+    series = bdmv._clean_series_name(series_raw) if series_raw else "BDMV"
+    reserved: set[str] = set()
+    items = []
+    for i, (path, number) in enumerate(normalized):
+        try:
+            info = bdmv.probe_media(path)
+        except Exception as exc:
+            raise ValueError(str(exc)) from exc
+        base = series + " - E%02d" % number
+        candidate = out_dir / (base + "." + fmt)
+        n = 2
+        while candidate.exists() or candidate.name.casefold() in reserved:
+            candidate = out_dir / (base + "-" + str(n) + "." + fmt)
+            n += 1
+        reserved.add(candidate.name.casefold())
+        items.append({
+            "index": i,
+            "number": number,
+            "label": "E%02d" % number,
+            "path": str(path),
+            "source_name": path.name,
+            "duration": info.get("duration") or 0,
+            "size_bytes": info.get("size") or 0,
+            "width": info.get("width") or 0,
+            "height": info.get("height") or 0,
+            "video_codec": info.get("video_codec") or "",
+            "audio_codec": info.get("audio_codec") or "",
+            "status": "queued",
+            "progress": 0,
+            "output": str(candidate),
+            "output_size": 0,
+            "error": "",
+            "started_at": None,
+            "finished_at": None,
+        })
+
+    jid = uuid.uuid4().hex[:12]
+    stamp = core.iso_now()
+    now_iso = stamp
+    job = {
+        "id": jid,
+        "kind": "bdmv",
+        "title": series + " · " + fmt.upper() + " 整理",
+        "series_name": series,
+        "format": fmt,
+        "format_label": "MKV · 无损封装（视频复制，PCM 音轨无损转 FLAC）" if fmt == "mkv" else "MP4 · 视频复制，音轨转 AAC",
+        "source": str(source),
+        "output_dir": str(out_dir),
+        "status": "queued",
+        "stage": "queued",
+        "stage_label": STAGE_LABELS["queued"],
+        "progress": 0,
+        "detail": "等待开始整理…",
+        "error": "",
+        "items": items,
+        "total_count": len(items),
+        "done_count": 0,
+        "failed_count": 0,
+        "total_bytes": sum(int(x.get("size_bytes") or 0) for x in items),
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "started_at": None,
+        "finished_at": None,
+        "after_subtitles": after_subtitles,
+        "subtitle_settings": subtitle_settings,
+        "subtitle_job_ids": [],
+        "subtitle_total": len(items) if after_subtitles else 0,
+        "subtitle_submitted": 0,
+        "subtitle_error": "",
+        "subtitle_queue_finished_at": None,
+        "logs": [],
+    }
+    with state.lock:
+        state.bdmv_jobs[jid] = job
+        state.bdmv_order.append(jid)
+        state.events[jid] = threading.Event()
+        state.add_log_locked(job, "已加入 BDMV 整理队列：%d 集 → %s（%s）" % (len(items), out_dir, fmt.upper()))
+        if after_subtitles:
+            state.add_log_locked(job, "整理完成后将自动为成功成片添加字幕（沿用当前字幕设置）。")
+        snap = copy.deepcopy(job)
+        state.save_bdmv_locked()
+    state.queue.put({"kind": "bdmv", "job_id": jid})
+    return snap
+
+
+def cancel_bdmv_job(state: AppState, job_id: str) -> dict:
+    with state.lock:
+        job = state.bdmv_jobs.get(job_id)
+        if not job:
+            raise ValueError("整理任务不存在。")
+        if job.get("status") == "queued":
+            job["status"] = "cancelled"
+            job["stage"] = "cancelled"
+            job["stage_label"] = "已取消"
+            job["detail"] = "排队中的整理已取消。"
+            job["finished_at"] = core.iso_now()
+            job["updated_at"] = core.iso_now()
+            for it in job.get("items") or []:
+                if it.get("status") == "queued":
+                    it["status"] = "cancelled"
+                    it["error"] = "用户取消"
+            ev = state.events.get(job_id)
+            if ev is not None:
+                ev.set()
+            state.add_log_locked(job, "整理已取消。", "warn")
+            state.save_bdmv_locked()
+            return {"cancelled": True, "status": "cancelled"}
+        if job.get("status") == "running":
+            ev = state.events.get(job_id)
+            if ev is not None:
+                ev.set()
+            job["stage_label"] = "正在取消"
+            job["detail"] = "收到取消请求，正在停止 ffmpeg…"
+            job["updated_at"] = core.iso_now()
+            state.add_log_locked(job, "收到取消请求，正在停止当前 ffmpeg 并删除未完成文件…", "warn")
+            state.save_bdmv_locked()
+            return {"cancelled": True, "status": "cancelling"}
+        raise ValueError("该整理任务已经结束，无需取消。")
+
+
+def _auto_submit_bdmv_subtitles(state: AppState, job_id: str) -> None:
+    """After a BDMV remux, pass its successful outputs through the normal subtitle pipeline."""
+    try:
+        with state.lock:
+            job = state.bdmv_jobs.get(job_id)
+            if not job or not job.get("after_subtitles"):
+                return
+            if job.get("subtitle_job_ids") or job.get("subtitle_queue_finished_at"):
+                return
+            items = []
+            for idx, it in enumerate(job.get("items") or []):
+                if it.get("status") != "done":
+                    continue
+                outp = str(it.get("output") or "")
+                if not outp or not Path(outp).is_file():
+                    continue
+                items.append((idx, str(it.get("label") or (idx + 1)), outp))
+            job["subtitle_total"] = len(items)
+            if not items:
+                job["subtitle_error"] = "没有成功整理出的成片，未提交字幕任务。"
+                job["subtitle_queue_finished_at"] = core.iso_now()
+                state.add_log_locked(job, job["subtitle_error"], "warn")
+                state.save_bdmv_locked()
+                return
+            base_settings = copy.deepcopy(job.get("subtitle_settings") or {})
+            batch_id = "bdmv-" + job_id
+            batch_label = (str(job.get("series_name") or "BDMV") + " · 原盘整理自动字幕")[:200]
+            state.add_log_locked(job, "整理结束，开始自动提交 %d 个字幕任务…" % len(items))
+            state.save_bdmv_locked()
+        submitted = 0
+        errors = []
+        for idx, label, outp in items:
+            try:
+                payload_settings = dict(base_settings)
+                payload_settings["batch_id"] = batch_id
+                payload_settings["batch_label"] = batch_label
+                sub = make_job(state, {"path": outp, "settings": payload_settings})
+                with state.lock:
+                    job = state.bdmv_jobs.get(job_id)
+                    if not job:
+                        break
+                    job.setdefault("subtitle_job_ids", []).append(sub["id"])
+                    job["subtitle_submitted"] = submitted + 1
+                    if idx < len(job.get("items") or []):
+                        job["items"][idx]["subtitle_job_id"] = sub["id"]
+                    sj = state.jobs.get(sub["id"])
+                    if sj is not None:
+                        sj["origin"] = "bdmv"
+                        sj["bdmv_job_id"] = job_id
+                        sj["bdmv_series"] = str(job.get("series_name") or "")
+                        state.add_log_locked(sj, "来自 BDMV 原盘整理：" + str(job.get("title") or ""))
+                    state.add_log_locked(job, "%s 字幕任务已提交：%s（任务 %s）" % (label, Path(outp).name, sub["id"]))
+                    state.save_locked()
+                    state.save_bdmv_locked()
+                submitted += 1
+            except Exception as exc:
+                err = "%s：%s" % (label, str(exc) or exc.__class__.__name__)
+                errors.append(err)
+                with state.lock:
+                    job = state.bdmv_jobs.get(job_id)
+                    if job:
+                        if idx < len(job.get("items") or []):
+                            job["items"][idx]["subtitle_error"] = err[:500]
+                        state.add_log_locked(job, "字幕任务提交失败：" + err, "error")
+                        state.save_bdmv_locked()
+        with state.lock:
+            job = state.bdmv_jobs.get(job_id)
+            if job:
+                job["subtitle_submitted"] = submitted
+                job["subtitle_queue_finished_at"] = core.iso_now()
+                job["subtitle_error"] = "；".join(errors)[:2000]
+                state.add_log_locked(job, "自动字幕提交完成：%d / %d 个字幕任务已加入队列。" % (submitted, len(items)), "info" if not errors else "warn")
+                state.save_bdmv_locked()
+    except Exception as exc:
+        print("[bdmv]", job_id, "auto subtitle submission ERROR", exc)
+        try:
+            with state.lock:
+                job = state.bdmv_jobs.get(job_id)
+                if job:
+                    job["subtitle_error"] = ("自动提交字幕任务失败：" + (str(exc) or exc.__class__.__name__))[:2000]
+                    job["subtitle_queue_finished_at"] = core.iso_now()
+                    state.add_log_locked(job, job["subtitle_error"], "error")
+                    state.save_bdmv_locked()
+        except Exception:
+            pass
+
+
+def _execute_bdmv(state: AppState, job_id: str):
+    ev = state.events.get(job_id) or threading.Event()
+    with state.lock:
+        job = state.bdmv_jobs.get(job_id)
+        if not job or job.get("status") != "queued":
+            state.events.pop(job_id, None)
+            return
+        job["status"] = "running"
+        job["stage"] = "bdmv_remux"
+        job["stage_label"] = STAGE_LABELS["bdmv_remux"]
+        job["started_at"] = core.iso_now()
+        job["updated_at"] = core.iso_now()
+        job["detail"] = "准备整理 %d 集…" % len(job.get("items") or [])
+        state.add_log_locked(job, "开始整理：%s → %s" % (job["title"], job.get("output_dir") or ""))
+        state.save_bdmv_locked()
+    try:
+        total = max(1, len(job.get("items") or []))
+        for idx, item in enumerate(job.get("items") or []):
+            if ev.is_set():
+                raise bdmv.Cancelled()
+            with state.lock:
+                job = state.bdmv_jobs.get(job_id)
+                if not job:
+                    return
+                item = job["items"][idx]
+                item["status"] = "running"
+                item["progress"] = 0
+                item["started_at"] = core.iso_now()
+                item["error"] = ""
+                job["progress"] = round(idx * 100.0 / total, 1)
+                job["detail"] = "正在整理 %d/%d · %s → %s" % (idx + 1, total, item["label"], Path(item["output"]).name)
+                job["updated_at"] = core.iso_now()
+                state.save_bdmv_locked()
+
+            def on_progress(pct, idx=idx):
+                with state.lock:
+                    cur = state.bdmv_jobs.get(job_id)
+                    if not cur or cur.get("status") != "running":
+                        return
+                    it = cur["items"][idx]
+                    it["progress"] = round(max(0.0, min(100.0, float(pct))), 1)
+                    cur["progress"] = round(min(99.5, (idx + it["progress"] / 100.0) / total * 100.0), 1)
+                    cur["detail"] = "正在整理 %d/%d · %s · %d%%" % (idx + 1, total, it["label"], round(it["progress"]))
+                    cur["updated_at"] = core.iso_now()
+                    state.save_bdmv_locked()
+
+            try:
+                result = bdmv.remux_episode(item["path"], item["output"], job["format"], ev,
+                                            duration=item.get("duration") or None,
+                                            progress_cb=on_progress)
+            except bdmv.Cancelled:
+                raise
+            except Exception as exc:
+                with state.lock:
+                    cur = state.bdmv_jobs.get(job_id)
+                    if cur:
+                        it = cur["items"][idx]
+                        it["status"] = "error"
+                        it["error"] = (str(exc) or exc.__class__.__name__)[:2500]
+                        it["progress"] = 0
+                        it["finished_at"] = core.iso_now()
+                        cur["failed_count"] = sum(1 for x in cur["items"] if x.get("status") == "error")
+                        cur["progress"] = round((idx + 1) * 100.0 / total, 1)
+                        cur["detail"] = "第 %s 集失败，继续处理后续集数…" % it["label"]
+                        state.add_log_locked(cur, "%s 整理失败：%s" % (it["label"], it["error"]), "error")
+                        state.save_bdmv_locked()
+                continue
+
+            with state.lock:
+                cur = state.bdmv_jobs.get(job_id)
+                if cur:
+                    it = cur["items"][idx]
+                    it["status"] = "done"
+                    it["progress"] = 100
+                    it["output_size"] = int(result.get("size") or 0)
+                    it["finished_at"] = core.iso_now()
+                    cur["done_count"] = sum(1 for x in cur["items"] if x.get("status") == "done")
+                    cur["failed_count"] = sum(1 for x in cur["items"] if x.get("status") == "error")
+                    cur["progress"] = round((idx + 1) * 100.0 / total, 1)
+                    cur["detail"] = "已整理 %d/%d 集" % (idx + 1, total)
+                    state.add_log_locked(cur, "%s 整理完成：%s（用时 %s 秒）" % (
+                        it["label"], Path(it["output"]).name, result.get("seconds", "?")))
+                    state.save_bdmv_locked()
+
+        with state.lock:
+            cur = state.bdmv_jobs.get(job_id)
+            if cur:
+                cur["failed_count"] = sum(1 for x in cur["items"] if x.get("status") == "error")
+                cur["done_count"] = sum(1 for x in cur["items"] if x.get("status") == "done")
+                cur["finished_at"] = core.iso_now()
+                cur["updated_at"] = core.iso_now()
+                if cur["failed_count"]:
+                    cur["status"] = "error"
+                    cur["stage"] = "error"
+                    cur["stage_label"] = "部分失败"
+                    cur["error"] = "%d 集整理失败（已有 %d 集成功），请查看集数列表中的错误。" % (
+                        cur["failed_count"], cur["done_count"])
+                    cur["detail"] = "整理结束，但有 %d 集失败。" % cur["failed_count"]
+                    state.add_log_locked(cur, cur["error"], "error")
+                else:
+                    cur["status"] = "done"
+                    cur["stage"] = "done"
+                    cur["stage_label"] = "整理完成"
+                    cur["progress"] = 100
+                    cur["detail"] = "已整理 %d 集，输出到：%s" % (cur["done_count"], cur["output_dir"])
+                    state.add_log_locked(cur, "BDMV 整理全部完成。")
+                state.save_bdmv_locked()
+        _auto_submit_bdmv_subtitles(state, job_id)
+    except bdmv.Cancelled:
+        with state.lock:
+            cur = state.bdmv_jobs.get(job_id)
+            if cur:
+                cur["status"] = "cancelled"
+                cur["stage"] = "cancelled"
+                cur["stage_label"] = "已取消"
+                cur["detail"] = "整理已取消，未完成的输出文件已删除。"
+                cur["finished_at"] = core.iso_now()
+                cur["updated_at"] = core.iso_now()
+                for it in cur.get("items") or []:
+                    if it.get("status") in ("queued", "running"):
+                        it["status"] = "cancelled"
+                        it["error"] = "用户取消"
+                        it["finished_at"] = core.iso_now()
+                state.add_log_locked(cur, "整理已取消。", "warn")
+                state.save_bdmv_locked()
+    except Exception as exc:
+        tb = traceback.format_exc()
+        with state.lock:
+            cur = state.bdmv_jobs.get(job_id)
+            if cur:
+                cur["status"] = "error"
+                cur["stage"] = "error"
+                cur["stage_label"] = "整理失败"
+                cur["error"] = (str(exc) or exc.__class__.__name__)[:2500]
+                cur["detail"] = "BDMV 整理失败"
+                cur["finished_at"] = core.iso_now()
+                cur["updated_at"] = core.iso_now()
+                state.add_log_locked(cur, "BDMV 整理失败：" + cur["error"], "error")
+                for line in tb.strip().splitlines()[-6:]:
+                    state.add_log_locked(cur, line, "error")
+                state.save_bdmv_locked()
+        print("[bdmv]", job_id, "ERROR", exc)
+    finally:
+        with state.lock:
+            state.events.pop(job_id, None)
+
+
 def worker_loop(state: AppState):
     while True:
         task = state.queue.get()
@@ -754,6 +1395,8 @@ def worker_loop(state: AppState):
                 _execute_pipeline(state, task["job_id"], resume=True)
             elif kind == "extra":
                 _execute_extra(state, task["job_id"], task["extra_key"])
+            elif kind == "bdmv":
+                _execute_bdmv(state, task["job_id"])
         except Exception:
             traceback.print_exc()
         finally:
@@ -821,6 +1464,7 @@ def build_status(force=False) -> dict:
             "default_model": core.DEFAULT_TRANSLATION_MODEL,
         },
         "ffmpeg": dict(_FFMPEG),
+        "bdmv": {"enabled": True, "min_duration": bdmv.MAIN_MIN_SECONDS},
         "picker": bool(_TK_OK),
         "data_dir": str(DATA_DIR),
         "port": getattr(ThreadingHTTPServer, "_subtitle_studio_port", 8765),
@@ -940,7 +1584,7 @@ def pick_videos() -> list[str]:
         _PICKER_LOCK.release()
 
 
-def pick_folder() -> str:
+def pick_folder(title: str | None = None) -> str:
     if not _PICKER_LOCK.acquire(blocking=False):
         raise RuntimeError("选择窗口已经打开，请先完成该窗口的操作。")
     try:
@@ -955,7 +1599,7 @@ def pick_folder() -> str:
                 except Exception:
                     pass
                 root.update_idletasks()
-                folder = filedialog.askdirectory(parent=root, title="选择剧集文件夹（仅扫描顶层视频）", mustexist=True)
+                folder = filedialog.askdirectory(parent=root, title=title or "选择剧集文件夹（仅扫描顶层视频）", mustexist=True)
                 root.destroy()
                 return str(folder) if folder else ""
             except Exception as e:
@@ -1210,6 +1854,8 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/jobs/") and path.count("/") == 3:
                 jid = path.split("/")[3]
                 self._delete_job(jid)
+            elif path.startswith("/api/bdmv/jobs/") and path.count("/") == 4:
+                self._delete_bdmv_job(path.split("/")[4])
             else:
                 raise ApiError(404, "接口不存在")
         except ApiError as e:
@@ -1249,6 +1895,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/jobs":
             self._json({"ok": True, "jobs": self.state.jobs_snapshot()})
+            return
+        if path == "/api/bdmv/jobs":
+            self._json({"ok": True, "jobs": self.state.bdmv_jobs_snapshot()})
             return
         if path.startswith("/api/jobs/"):
             self._handle_job_get(path)
@@ -1345,6 +1994,51 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, str(e))
             self._json({"ok": True, "probe": probe})
             return
+        if path == "/api/pick-bdmv-folder":
+            self._body_json()
+            try:
+                folder = pick_folder("选择蓝光原盘文件夹（自动查找 BDMV/STREAM）")
+            except Exception as e:
+                raise ApiError(500, str(e))
+            self._json({"ok": True, "path": folder})
+            return
+        if path == "/api/bdmv/scan":
+            body = self._body_json()
+            try:
+                result = bdmv.scan_bdmv(body.get("path"))
+            except ValueError as e:
+                raise ApiError(400, str(e))
+            self._json({"ok": True, **result})
+            return
+        if path == "/api/bdmv/jobs":
+            body = self._body_json()
+            try:
+                job = make_bdmv_job(self.state, body)
+            except ValueError as e:
+                raise ApiError(400, str(e))
+            self._json({"ok": True, "job": job}, 201)
+            return
+        if path.startswith("/api/bdmv/jobs/"):
+            rest = path[len("/api/bdmv/jobs/"):].split("/")
+            if len(rest) == 2:
+                jid, action = rest
+                bjob = self.state.get_bdmv_copy(jid)
+                if not bjob:
+                    raise ApiError(404, "整理任务不存在")
+                if action == "cancel":
+                    self._body_json()
+                    try:
+                        result = cancel_bdmv_job(self.state, jid)
+                    except ValueError as e:
+                        raise ApiError(409, str(e))
+                    self._json({"ok": True, **result})
+                    return
+                if action == "open-folder":
+                    self._body_json()
+                    self._open_folder({"path": bjob.get("output_dir") or bjob.get("source") or ""})
+                    self._json({"ok": True})
+                    return
+            raise ApiError(404, "接口不存在")
         if path == "/api/jobs":
             body = self._body_json()
             try:
@@ -1372,6 +2066,14 @@ class Handler(BaseHTTPRequestHandler):
                     self._body_json()
                     try:
                         snap = resume_job(self.state, jid)
+                    except ValueError as e:
+                        raise ApiError(409, str(e))
+                    self._json({"ok": True, "job": snap}, 202)
+                    return
+                if action == "translate":
+                    self._body_json()
+                    try:
+                        snap = repair_translation_job(self.state, jid)
                     except ValueError as e:
                         raise ApiError(409, str(e))
                     self._json({"ok": True, "job": snap}, 202)
@@ -1407,6 +2109,21 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 pass
             self.state.save_locked()
+        self._json({"ok": True})
+
+    def _delete_bdmv_job(self, jid: str):
+        with self.state.lock:
+            job = self.state.bdmv_jobs.get(jid)
+            if not job:
+                raise ApiError(404, "整理任务不存在")
+            if job.get("status") in ("queued", "running"):
+                raise ApiError(409, "整理任务仍在进行，暂时不能移除记录。")
+            del self.state.bdmv_jobs[jid]
+            try:
+                self.state.bdmv_order.remove(jid)
+            except ValueError:
+                pass
+            self.state.save_bdmv_locked()
         self._json({"ok": True})
 
     def _open_folder(self, job: dict):

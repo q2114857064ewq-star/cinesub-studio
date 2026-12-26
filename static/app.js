@@ -3,7 +3,7 @@
   'use strict';
 
   var $ = function (sel) { return document.querySelector(sel); };
-  var KEYS = { settings: 'cinesub.v1.settings', drafts: 'cinesub.v1.drafts' };
+  var KEYS = { settings: 'cinesub.v1.settings', drafts: 'cinesub.v1.drafts', bdmvFold: 'cinesub.v1.bdmvFold' };
   var STATUSES = ['queued', 'running', 'done', 'error', 'cancelled'];
   var FILE_DEFS = [
     { key: 'zh_srt', name: '中文 SRT', tag: 'SRT' },
@@ -24,12 +24,30 @@
 
   var OUTPUT_MODE_LABELS = { subtitles: '仅字幕文件', mux: '无损封装 MKV', burn_bilingual: '硬压双语 MP4', burn_zh: '硬压译文 MP4', burn_source: '硬压原文 MP4' };
   var TARGET_FALLBACK = { 'zh-Hans': '简体中文', 'zh-Hant': '繁體中文', en: 'English', ja: '日本語', ko: '한국어', es: 'Español', fr: 'Français', de: 'Deutsch', ru: 'Русский' };
+  var ONLINE_SOURCES = [
+    { key: 'thunder', label: '迅雷字幕', desc: '公开字幕索引 · 按片名+集数查找 · 直接下载单条字幕' },
+    { key: 'assrt', label: '射手网(伪) Assrt', desc: '字幕站 · 按片名+集数查找 · 下载字幕包并自动挑选' }
+  ];
+  var DEFAULT_ONLINE_SOURCES = ['thunder', 'assrt'];
+  function normalizeOnlineSources(value) {
+    var out = [];
+    (Array.isArray(value) ? value : []).forEach(function (item) {
+      if (out.indexOf(item) >= 0) return;
+      if (ONLINE_SOURCES.some(function (s) { return s.key === item; })) out.push(item);
+    });
+    return out;
+  }
+  function onlineSourceLabel(key) {
+    for (var i = 0; i < ONLINE_SOURCES.length; i++) if (ONLINE_SOURCES[i].key === key) return ONLINE_SOURCES[i].label;
+    return String(key || '');
+  }
+  function onlineSourcesText(list) { return normalizeOnlineSources(list).map(onlineSourceLabel).join(' → '); }
 
   var state = {
     status: null,
     jobs: [],
     drafts: [],
-    settings: { language: 'auto', model: '', subtitle_mode: 'auto', online_subtitle_search: true, translate: true, ollama_model: '', glossary: '', target_language: 'zh-Hans', output_mode: 'subtitles' },
+    settings: { language: 'auto', model: '', subtitle_mode: 'auto', online_subtitle_sources: ['thunder', 'assrt'], online_subtitle_search: true, translate: true, ollama_model: '', glossary: '', target_language: 'zh-Hans', output_mode: 'subtitles' },
     modelPullSeen: null,
     logsOpen: new Set(),
     previewsOpen: new Set(),
@@ -41,7 +59,12 @@
     statusSeq: 0,
     historyOpen: false,
     historyOpenId: null,
-    historyQuery: ''
+    historyQuery: '',
+    bdmvScan: null,
+    bdmvBusy: false,
+    bdmvSubmitBusy: false,
+    bdmvJobs: [],
+    bdmvLastRaw: ''
   };
   var polling = false;
 
@@ -98,9 +121,16 @@
       if (typeof savedSettings.ollama_model === 'string') state.settings.ollama_model = savedSettings.ollama_model;
       if (typeof savedSettings.glossary === 'string') state.settings.glossary = savedSettings.glossary;
       if (savedSettings.subtitle_mode === 'auto' || savedSettings.subtitle_mode === 'local') state.settings.subtitle_mode = savedSettings.subtitle_mode;
-      if (typeof savedSettings.online_subtitle_search === 'boolean') state.settings.online_subtitle_search = savedSettings.online_subtitle_search;
+      if (Array.isArray(savedSettings.online_subtitle_sources)) state.settings.online_subtitle_sources = normalizeOnlineSources(savedSettings.online_subtitle_sources);
+      else if (typeof savedSettings.online_subtitle_search === 'boolean') state.settings.online_subtitle_sources = savedSettings.online_subtitle_search ? DEFAULT_ONLINE_SOURCES.slice() : [];
+      state.settings.online_subtitle_search = state.settings.online_subtitle_sources.length > 0;
       if (typeof savedSettings.target_language === 'string' && savedSettings.target_language) state.settings.target_language = savedSettings.target_language;
       if (savedSettings.output_mode in OUTPUT_MODE_LABELS) state.settings.output_mode = savedSettings.output_mode;
+    }
+    // v2.6: an old saved “translate off” in auto mode caused source-only batches. Restore it safely on load.
+    if (state.settings.subtitle_mode !== 'local' && state.settings.translate === false) {
+      state.settings.translate = true;
+      storageSet(KEYS.settings, state.settings);
     }
     // v1.2: the old off-the-shelf model is too weak; let the refreshed status pick the new default.
     if (state.settings.ollama_model === 'qwen2.5vl:7b') state.settings.ollama_model = '';
@@ -131,7 +161,10 @@
     if (modelEl && modelEl.value) state.settings.model = modelEl.value;
     state.settings.translate = $('#setTranslate').checked;
     state.settings.subtitle_mode = ($('#setPreferFansub') && !$('#setPreferFansub').checked) ? 'local' : 'auto';
-    state.settings.online_subtitle_search = $('#setOnlineSearch') ? $('#setOnlineSearch').checked : true;
+    var onlineListEl = $('#onlineSourceList');
+    var checkedSources = onlineListEl ? Array.prototype.map.call(onlineListEl.querySelectorAll('input[data-online-check]:checked'), function (b) { return b.getAttribute('data-online-check'); }) : (state.settings.online_subtitle_sources || []);
+    state.settings.online_subtitle_sources = normalizeOnlineSources(checkedSources);
+    state.settings.online_subtitle_search = state.settings.online_subtitle_sources.length > 0;
     state.settings.ollama_model = $('#setOllamaModel').value.trim();
     state.settings.glossary = $('#setGlossary').value;
     if ($('#setTargetLanguage') && $('#setTargetLanguage').value) state.settings.target_language = $('#setTargetLanguage').value;
@@ -252,18 +285,44 @@
     $('#setOllamaModel').disabled = !on;
     $('#translateCard').classList.toggle('is-off', !on);
     if (on) updateOllamaHint();
-    else $('#ollamaModelHint').textContent = '已关闭 AI 翻译：本次仅生成原文字幕。';
+    else $('#ollamaModelHint').textContent = state.settings.subtitle_mode === 'local'
+      ? '已关闭 AI 翻译：本次仅生成本地识别的原文字幕。'
+      : '已关闭 AI 翻译：在线字幕未命中时只能得到原文字幕。请开启翻译，或关闭“优先套用现成字幕组译文”。';
+    updateBdmvAfterUi();
+    updateStartState();
+  }
+  function renderOnlineSources() {
+    var list = $('#onlineSourceList');
+    if (!list) return;
+    var enabled = normalizeOnlineSources(state.settings.online_subtitle_sources);
+    var readOnly = state.settings.subtitle_mode === 'local';
+    var defs = [];
+    enabled.forEach(function (key) { ONLINE_SOURCES.forEach(function (d) { if (d.key === key) defs.push(d); }); });
+    ONLINE_SOURCES.forEach(function (d) { if (enabled.indexOf(d.key) < 0) defs.push(d); });
+    list.innerHTML = defs.map(function (d) {
+      var on = enabled.indexOf(d.key) >= 0;
+      var pos = on ? enabled.indexOf(d.key) : -1;
+      var buttons = on ? '<span class="online-source-order"><button type="button" class="online-order-btn" data-online-move="-1" data-online-key="' + d.key + '" aria-label="上移 ' + esc(d.label) + '"' + (pos === 0 || readOnly ? ' disabled' : '') + '>↑</button><button type="button" class="online-order-btn" data-online-move="1" data-online-key="' + d.key + '" aria-label="下移 ' + esc(d.label) + '"' + (pos === enabled.length - 1 || readOnly ? ' disabled' : '') + '>↓</button></span>' : '';
+      return '<div class="online-source-row ' + (on ? 'is-enabled' : 'is-disabled') + '" data-online-row="' + d.key + '">' +
+        '<span class="online-source-index">' + (on ? (pos + 1) : '–') + '</span>' +
+        '<label class="online-source-check" for="online-source-' + d.key + '"><input type="checkbox" id="online-source-' + d.key + '" data-online-check="' + d.key + '"' + (on ? ' checked' : '') + (readOnly ? ' disabled' : '') + '><span class="online-source-name">' + esc(d.label) + '</span></label>' +
+        '<span class="online-source-desc">' + esc(d.desc) + '</span>' + buttons + '</div>';
+    }).join('');
+    list.classList.toggle('is-disabled', readOnly);
   }
   function updateSubtitleModeUI() {
     var box = $('#setPreferFansub');
     var prefer = !box || box.checked;
     var policy = $('#subtitlePolicy');
     if (policy) policy.classList.toggle('is-off', !prefer);
+    renderOnlineSources();
     var hint = $('#fansubPolicyHint');
-    var onlineBox = $('#setOnlineSearch');
-    var onlineOn = !onlineBox || onlineBox.checked;
-    if (onlineBox) onlineBox.disabled = !prefer;
-    if (hint) hint.textContent = !prefer ? '当前：不查找现成字幕，直接使用本地 Whisper + Ollama' : (onlineOn ? '当前：先查射手网(伪) Assrt 在线首选源，再查本机字幕库；缺失时本地 AI 兜底' : '当前：只查本机字幕库与内封字幕；缺失时本地 AI 兜底');
+    var sources = normalizeOnlineSources(state.settings.online_subtitle_sources);
+    if (hint) {
+      if (!prefer) hint.textContent = '当前：不查找现成字幕，直接使用本地 Whisper + Ollama';
+      else if (sources.length) hint.textContent = '当前：先查 ' + onlineSourcesText(sources) + '（逐级回退），再查本机字幕库 / 内封；缺失时本地 AI 兜底';
+      else hint.textContent = '当前：未启用在线字幕源，只查本机字幕库与内封字幕；缺失时本地 AI 兜底';
+    }
     updateTargetLanguageUI();
   }
   function targetLabel(value) {
@@ -289,13 +348,15 @@
     var value = state.settings.target_language || 'zh-Hans';
     var label = targetLabel(value);
     var prefer = $('#setPreferFansub') ? $('#setPreferFansub').checked : true;
+    var enabledOnline = normalizeOnlineSources(state.settings.online_subtitle_sources);
     if (value !== 'zh-Hans') hint.textContent = '目标语言：' + label + '。会跳过中文字幕组译文，使用本地 Whisper + Ollama 翻译成' + label + '。';
     else if (!prefer) hint.textContent = '目标语言：简体中文。已关闭字幕组优先，使用本地 Whisper + Ollama 识别翻译。';
-    else hint.textContent = '目标语言：简体中文。优先套用中文字幕组译文（在线首选源 / 本机字幕库 / 内封）；没有可用译文时才本地翻译。';
+    else if (enabledOnline.length) hint.textContent = '目标语言：简体中文。优先按顺序查在线字幕源：' + onlineSourcesText(enabledOnline) + '（逐级回退）；再查本机字幕库 / 内封；没有可用译文时才本地翻译。';
+    else hint.textContent = '目标语言：简体中文。优先查本机字幕库 / 内封字幕；没有可用译文时才本地翻译。';
     var chips = $('#deliverChips');
     if (chips) {
       var mode = state.settings.output_mode || 'subtitles';
-      var onlineChip = (prefer && $('#setOnlineSearch') && $('#setOnlineSearch').checked) ? '<span>首选 · 射手网(伪) Assrt</span>' : '';
+      var onlineChip = (prefer && value === 'zh-Hans' && enabledOnline.length) ? '<span>在线优先 · ' + esc(onlineSourcesText(enabledOnline)) + '</span>' : '';
       chips.innerHTML = '<span>' + esc(label) + ' SRT / ASS</span><span>双语对照</span><span>字幕来源说明</span>' + onlineChip + (mode !== 'subtitles' ? '<span>自动' + esc(OUTPUT_MODE_LABELS[mode] || '') + '</span>' : '');
     }
   }
@@ -469,9 +530,12 @@
     var btn = $('#startBtn');
     var label = $('#startLabel');
     if (!btn || !label) return;
-    btn.disabled = state.startBusy || state.drafts.length === 0;
-    label.textContent = state.startBusy ? '正在提交任务…' : '开始生成字幕';
-    btn.title = state.drafts.length === 0 ? '请先在片单中添加一部影片' : '';
+    var hasDrafts = state.drafts.length > 0;
+    var allManual = hasDrafts && state.drafts.every(function (d) { return !!d.manualSubtitle; });
+    var autoNoTranslate = state.settings.subtitle_mode !== 'local' && state.settings.translate === false && !allManual;
+    btn.disabled = state.startBusy || !hasDrafts || autoNoTranslate;
+    label.textContent = state.startBusy ? '正在提交任务…' : (autoNoTranslate ? '请先开启 AI 翻译' : '开始生成字幕');
+    btn.title = !hasDrafts ? '请先在片单中添加一部影片' : (autoNoTranslate ? '自动字幕来源关闭了翻译：在线字幕没有命中时只能得到原文字幕。请开启「本地 AI 翻译兜底」，或关闭「优先套用现成字幕组译文」只用本地识别。' : '');
   }
   function renderDrafts() {
     var draftList = $('#draftList');
@@ -904,6 +968,7 @@
     var stats = [];
     if (j.detected_language) stats.push('<span class="stat">语言 <b>' + esc(j.detected_language_label || j.detected_language) + '</b></span>');
     var cueCount = Number(j.cue_count) || (Array.isArray(j.cues) ? j.cues.length : 0);
+    var canTranslate = st === 'done' && j.translated === false && j.subtitle_source === 'local_ai' && cueCount > 0 && j.translation_skipped_reason === '已关闭翻译';
     if (cueCount) stats.push('<span class="stat"><b>' + cueCount + '</b> 条字幕</span>');
     if (j.duration) stats.push('<span class="stat">片长 <b>' + fmtClock(j.duration) + '</b></span>');
     if (j.total_seconds) stats.push('<span class="stat">用时 <b>' + fmtSeconds(j.total_seconds) + '</b></span>');
@@ -916,6 +981,7 @@
     if (st === 'done' && j.translated === false) {
       h.push('<div class="job-note">' + esc(j.translation_skipped_reason || ('未生成' + targetText + '翻译')) + ' · 本次仅输出原文字幕。</div>');
     }
+    if (canTranslate) h.push('<div class="job-note warn">已保留 ' + cueCount + ' 条语音识别结果。点击下方“补齐中文翻译”可只重跑翻译，不会重新识别音频。</div>');
     if (st === 'error' && j.error) {
       h.push('<div class="job-error"><strong>处理失败</strong>' + esc(j.error) + '</div>');
     }
@@ -973,6 +1039,7 @@
     var anyExtraActive = extraValues.some(function (ex) { return ex && (ex.status === 'queued' || ex.status === 'running'); });
     h.push('<div class="job-foot">');
     h.push('<button type="button" class="foot-btn" data-action="open-folder" data-id="' + esc(j.id) + '">' + icon('folder') + '打开所在文件夹</button>');
+    if (canTranslate) h.push('<button type="button" class="foot-btn accent" data-action="translate-job" data-id="' + esc(j.id) + '">' + icon('refresh') + '补齐中文翻译</button>');
     if (st === 'error' || st === 'cancelled') h.push('<button type="button" class="foot-btn" data-action="retry-job" data-id="' + esc(j.id) + '">' + icon('refresh') + (canResume ? '继续生成' : '重新生成') + '</button>');
     if (busy) h.push('<button type="button" class="foot-btn" data-action="cancel-job" data-id="' + esc(j.id) + '">' + icon('close') + '取消任务</button>');
     if (!busy && !anyExtraActive) h.push('<button type="button" class="foot-btn danger" data-action="delete-job" data-id="' + esc(j.id) + '">' + icon('trash') + '移除记录</button>');
@@ -1071,6 +1138,20 @@
       if (button) button.disabled = false;
     }
   }
+  async function translateJob(id, button) {
+    var job = findJob(id);
+    if (!job) return;
+    if (!window.confirm('将为这条任务补齐中文翻译，复用已有的 ' + Number(job.cue_count) + ' 条语音识别结果，不会重新识别音频。现在开始？')) return;
+    if (button) button.disabled = true;
+    try {
+      await api('/api/jobs/' + encodeURIComponent(id) + '/translate', { method: 'POST', body: {} });
+      toast('已开启本地 AI 翻译：将复用 ' + Number(job.cue_count) + ' 条识别结果补齐中文字幕。', 'success', 4800);
+      await pollJobs();
+    } catch (e) {
+      toast(e.message, 'error', 6500);
+      if (button) button.disabled = false;
+    }
+  }
   async function deleteJob(id) {
     if (!window.confirm('移除这条任务记录？已生成的字幕和视频文件不会被删除。')) return;
     try {
@@ -1097,12 +1178,18 @@
       model: state.settings.model || '',
       subtitle_mode: state.settings.subtitle_mode === 'local' ? 'local' : 'auto',
       online_subtitle_search: state.settings.online_subtitle_search !== false,
+      online_subtitle_sources: state.settings.online_subtitle_sources.slice(),
       translate: !!state.settings.translate,
       ollama_model: state.settings.ollama_model || '',
       glossary: state.settings.glossary || '',
       target_language: state.settings.target_language || 'zh-Hans',
       output_mode: state.settings.output_mode || 'subtitles'
     };
+    if (settings.subtitle_mode !== 'local' && !settings.translate && ready.some(function (d) { return !d.manualSubtitle; })) {
+      toast('已关闭本地 AI 翻译：在线字幕没有命中时只能得到原文字幕。请先开启「本地 AI 翻译兜底」；如果只需要原文字幕，请关闭「优先套用现成字幕组译文」。', 'error', 8500);
+      updateStartState();
+      return;
+    }
     var nonZhTarget = settings.target_language !== 'zh-Hans';
     var hasManualAll = ready.every(function (d) { return !!d.manualSubtitle; });
     var needsWhisperModel = (settings.subtitle_mode === 'local' || nonZhTarget) && ready.some(function (d) { return nonZhTarget || !d.manualSubtitle; });
@@ -1166,6 +1253,364 @@
     }
   }
 
+  /* ---------------- BDMV organizer ---------------- */
+  var bdmvPolling = false;
+  function fmtBytes(bytes) {
+    var n = Number(bytes) || 0;
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KB';
+    return n + ' B';
+  }
+  function bdmvJobStatusText(j) {
+    if (j.status === 'running') return (j.stage_label && j.stage_label.indexOf('取消') >= 0) ? '正在取消' : '整理中';
+    if (j.status === 'done') return '整理完成';
+    if (j.status === 'error') return Number(j.done_count) > 0 ? '部分失败' : '失败';
+    if (j.status === 'cancelled') return '已取消';
+    return '排队中';
+  }
+  function bdmvIsActive(j) { return j.status === 'queued' || j.status === 'running'; }
+
+  function renderBdmvScan() {
+    var s = state.bdmvScan;
+    var empty = $('#bdmvEmpty'), res = $('#bdmvScanResult');
+    if (!empty || !res) return;
+    if (!s) {
+      empty.hidden = false; res.hidden = true;
+      $('#bdmvEpisodes').innerHTML = '';
+      $('#bdmvSelectionNote').textContent = '';
+      return;
+    }
+    empty.hidden = true; res.hidden = false;
+    var eps = Array.isArray(s.episodes) ? s.episodes : [];
+    $('#bdmvScanSummary').textContent = eps.length ? ('找到 ' + eps.length + ' 集候选正片 · ' + Number(s.disc_count || 0) + ' 张蓝光光盘') : '没有找到候选正片';
+    var extraCount = Number(s.excluded_extras_count || 0);
+    var extraNote = extraCount ? ('，另自动排除 ' + extraCount + ' 个疑似特典映像（时长不到同盘最长正片的 ' + Math.round((Number(s.episode_min_disc_ratio) || 0.70) * 100) + '%，不计作剧集）') : '';
+    $('#bdmvScanMeta').textContent = '已扫描 ' + Number(s.total_m2ts || 0) + ' 个 .m2ts 视频流，跳过 ' + Number(s.ignored_count || 0) + ' 个不足 ' + Math.round((Number(s.min_duration) || 600) / 60) + ' 分钟的短片' + extraNote + '。' + (s.path ? ' 来源：' + s.path : '');
+    $('#bdmvScanMeta').title = s.path || '';
+    var html = '';
+    for (var i = 0; i < eps.length; i++) {
+      var ep = eps[i];
+      var detail = (ep.volume ? ep.volume + ' · ' : '') + (ep.stream || '') + ' · ' + fmtClock(ep.duration) + ' · ' + fmtBytes(ep.size);
+      if (ep.width && ep.height) detail += ' · ' + ep.width + '×' + ep.height;
+      if (ep.video_codec) detail += ' · ' + ep.video_codec;
+      if (ep.audio_codec) detail += ' · ' + ep.audio_codec;
+      html += '<label class="bdmv-episode' + (ep.selected ? ' is-selected' : '') + '">' +
+        '<input type="checkbox" data-bdmv-episode="' + i + '"' + (ep.selected ? ' checked' : '') + '>' +
+        '<span class="bdmv-episode-number">E' + pad2(Number(ep.number) || i + 1) + '</span>' +
+        '<span class="bdmv-episode-copy"><strong title="' + esc(ep.path || '') + '">' + esc(ep.volume ? ep.volume + ' · ' + ep.stream : basename(ep.path || '')) + '</strong><small>' + esc(detail) + '</small></span>' +
+        '</label>';
+    }
+    $('#bdmvEpisodes').innerHTML = html;
+    updateBdmvSelectionUi();
+  }
+
+  function bdmvAfterMode() {
+    var r = document.querySelector('input[name="bdmvAfterMode"]:checked');
+    return r && r.value === 'subtitles' ? 'subtitles' : 'none';
+  }
+  function updateBdmvAfterUi() {
+    var subs = bdmvAfterMode() === 'subtitles';
+    Array.prototype.forEach.call(document.querySelectorAll('.bdmv-after-choice'), function (label) {
+      var input = label.querySelector('input');
+      label.classList.toggle('is-selected', !!(input && input.checked));
+    });
+    var h = $('#bdmvAfterHint');
+    var translateOn = $('#setTranslate') ? $('#setTranslate').checked : true;
+    if (h) h.textContent = subs
+      ? (translateOn
+        ? '整理全部完成后，自动用下方「生成设置」为每集成功输出的成片创建字幕任务（同一批沿用同一字幕组）。字幕文件存到成片所在文件夹的「字幕工坊」子文件夹。'
+        : '⚠ 已关闭「AI 翻译为简体中文」，整理后只能得到原文字幕。请先开启翻译，或改选「仅整理视频」。')
+      : '只整理视频，不提交字幕任务。之后可把成片添加到上方片单，再生成字幕。';
+    if (h) h.classList.toggle('is-warn', subs && !translateOn);
+  }
+  function enableBdmvTranslation() {
+    var box = $('#setTranslate');
+    if (!box || box.checked) return false;
+    box.checked = true;
+    state.settings.translate = true;
+    storageSet(KEYS.settings, state.settings);
+    updateTranslateUI();
+    toast('已自动开启本地 AI 翻译：整理完成后输出中文字幕。', 'success', 4500);
+    return true;
+  }
+
+  function updateBdmvSelectionUi() {
+    updateBdmvAfterUi();
+    var s = state.bdmvScan;
+    if (!s) return;
+    var eps = Array.isArray(s.episodes) ? s.episodes : [];
+    var chosen = [], total = 0;
+    for (var i = 0; i < eps.length; i++) {
+      if (eps[i].selected) { chosen.push(eps[i]); total += Number(eps[i].size) || 0; }
+    }
+    var note = $('#bdmvSelectionNote');
+    if (note) note.textContent = chosen.length ? ('已选择 ' + chosen.length + ' / ' + eps.length + ' 集 · 源视频共 ' + fmtBytes(total)) : '请至少勾选一集正片。';
+    var afterSubs = bdmvAfterMode() === 'subtitles';
+    var translateOff = afterSubs && !$('#setTranslate').checked;
+    var btn = $('#bdmvStartBtn');
+    if (btn) btn.disabled = state.bdmvSubmitBusy || chosen.length === 0 || translateOff;
+    var lab = $('#bdmvStartLabel');
+    if (lab) {
+      if (state.bdmvSubmitBusy) lab.textContent = '正在提交…';
+      else if (!chosen.length) lab.textContent = afterSubs ? '整理并添加字幕' : '开始整理';
+      else if (afterSubs && translateOff) lab.textContent = '请先开启 AI 翻译';
+      else lab.textContent = (afterSubs ? '整理并添加字幕 ' : '开始整理 ') + chosen.length + ' 集';
+    }
+    var fmt = $('#bdmvFormat'), hint = $('#bdmvFormatHint');
+    if (fmt && hint) hint.textContent = fmt.value === 'mp4'
+      ? 'MP4：视频直接复制，音轨转 AAC 192k 并启用 faststart；不嵌入字幕，适合兼容播放与分享。'
+      : 'MKV：视频与字幕原样复制，PCM 音轨无损转 FLAC（视频不重新编码），适合收藏。';
+  }
+
+  function showBdmvScan(data) {
+    state.bdmvScan = Object.assign({}, data, {
+      episodes: (Array.isArray(data.episodes) ? data.episodes : []).map(function (ep) { return Object.assign({}, ep, { selected: true }); })
+    });
+    $('#bdmvSeriesName').value = data.series_name || '蓝光原盘';
+    $('#bdmvOutputDir').value = data.suggested_output_dir || '';
+    renderBdmvScan();
+    var panel = $('#bdmvPanel');
+    if (panel) panel.open = true;
+  }
+
+  async function scanBdmv(rawValue) {
+    if (state.bdmvBusy) return;
+    var value = String(rawValue == null ? ($('#bdmvPathInput').value || '') : rawValue).trim();
+    if ((value.charAt(0) === '"' && value.charAt(value.length - 1) === '"') || (value.charAt(0) === "'" && value.charAt(value.length - 1) === "'")) value = value.slice(1, -1).trim();
+    if (!value) { toast('请先选择或粘贴蓝光原盘文件夹的完整路径。', 'error', 4000); return; }
+    state.bdmvBusy = true;
+    var scanBtn = $('#bdmvScanBtn');
+    var original = scanBtn.innerHTML;
+    $('#bdmvScanBtn').disabled = true;
+    scanBtn.innerHTML = '<span class="spinner"></span>正在扫描…';
+    try {
+      var data = await api('/api/bdmv/scan', { method: 'POST', body: { path: value } });
+      $('#bdmvPathInput').value = data.path || value;
+      showBdmvScan(data);
+      var n = (data.episodes || []).length;
+      if (n) toast('已找到 ' + n + ' 集候选正片（' + Number(data.disc_count || 0) + ' 张光盘）。请检查勾选与输出位置。', 'success', 4800);
+      else toast('扫描完成，但没有找到 ≥10 分钟的正片流。请确认选的是蓝光原盘文件夹。', 'error', 7000);
+    } catch (e) {
+      toast('扫描失败：' + e.message, 'error', 8000);
+    } finally {
+      state.bdmvBusy = false;
+      scanBtn.disabled = false;
+      scanBtn.innerHTML = original;
+    }
+  }
+
+  async function pickBdmvFolder() {
+    if (state.bdmvBusy) return;
+    var btn = $('#pickBdmvBtn');
+    var original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span>请选择原盘文件夹…';
+    try {
+      var data = await api('/api/pick-bdmv-folder', { method: 'POST', body: {} });
+      if (data.path) { $('#bdmvPathInput').value = data.path; await scanBdmv(data.path); }
+    } catch (e) { toast('无法选择原盘文件夹：' + e.message, 'error', 7000); }
+    finally { btn.disabled = false; btn.innerHTML = original; }
+  }
+
+  function clearBdmvScan() {
+    state.bdmvScan = null;
+    $('#bdmvPathInput').value = '';
+    renderBdmvScan();
+    toast('已清除扫描结果，可以重新选择原盘文件夹。', 'info', 2600);
+  }
+
+  async function startBdmvJobs() {
+    if (state.bdmvSubmitBusy) return;
+    var s = state.bdmvScan;
+    if (!s) return;
+    var eps = Array.isArray(s.episodes) ? s.episodes : [];
+    var chosen = eps.filter(function (ep) { return ep.selected; });
+    if (!chosen.length) { toast('请至少勾选一集正片。', 'error', 3500); return; }
+    var fmt = $('#bdmvFormat').value === 'mp4' ? 'mp4' : 'mkv';
+    var series = $('#bdmvSeriesName').value.trim();
+    var out = $('#bdmvOutputDir').value.trim();
+    if (!out) { toast('请填写输出文件夹。', 'error', 3500); return; }
+    var afterSubs = bdmvAfterMode() === 'subtitles';
+    var subtitleSettings = null;
+    if (afterSubs) {
+      readSettingsFromForm();
+      if (!state.settings.translate) {
+        toast('已选择整理后添加字幕，但当前关闭了本地 AI 翻译。请先在「生成设置」开启「本地 AI 翻译兜底」，或改选“仅整理视频”。', 'error', 7500);
+        updateBdmvSelectionUi();
+        return;
+      }
+      subtitleSettings = {
+        language: state.settings.language || 'auto',
+        model: state.settings.model || '',
+        subtitle_mode: state.settings.subtitle_mode === 'local' ? 'local' : 'auto',
+        online_subtitle_search: state.settings.online_subtitle_search !== false,
+      online_subtitle_sources: state.settings.online_subtitle_sources.slice(),
+        translate: !!state.settings.translate,
+        ollama_model: state.settings.ollama_model || '',
+        glossary: state.settings.glossary || '',
+        target_language: state.settings.target_language || 'zh-Hans',
+        output_mode: state.settings.output_mode || 'subtitles'
+      };
+      var nonZhTarget = subtitleSettings.target_language !== 'zh-Hans';
+      var needsWhisperModel = subtitleSettings.subtitle_mode === 'local' || nonZhTarget;
+      var needsOllama = subtitleSettings.translate && (nonZhTarget || (subtitleSettings.subtitle_mode === 'local' && subtitleSettings.language !== 'zh' && subtitleSettings.language !== 'yue'));
+      if (needsWhisperModel && !subtitleSettings.model) { toast('已选择整理后添加字幕：请先在「生成设置」中准备 Whisper 识别模型，或改用“仅整理视频”。', 'error', 7000); return; }
+      if (needsOllama) {
+        var os = (state.status && state.status.ollama) || {};
+        var names = Array.isArray(os.models) ? os.models : [];
+        if (!os.running || !names.length || !ollamaHasModel(subtitleSettings.ollama_model, names)) {
+          toast('已选择整理后添加字幕：请先在「生成设置」中准备可用的 Ollama 翻译模型，或改用“仅整理视频”。', 'error', 8000);
+          return;
+        }
+      }
+    }
+    state.bdmvSubmitBusy = true;
+    updateBdmvSelectionUi();
+    try {
+      var body = { source: s.path || '', format: fmt, series_name: series, output_dir: out, episodes: chosen.map(function (ep) { return { path: ep.path, number: ep.number }; }), after_subtitles: afterSubs };
+      if (afterSubs) body.subtitle_settings = subtitleSettings;
+      var data = await api('/api/bdmv/jobs', { method: 'POST', body: body });
+      toast('已加入原盘整理队列：' + (data.job && data.job.title ? data.job.title : 'BDMV 整理') + '，共 ' + chosen.length + ' 集。' + (afterSubs ? '整理完成后会自动添加字幕。' : ''), 'success', 4800);
+      state.bdmvScan = null;
+      $('#bdmvPathInput').value = '';
+      renderBdmvScan();
+      await pollBdmvJobs();
+      setTimeout(function () {
+        var block = $('#bdmvJobsBlock');
+        if (block && !block.hidden) block.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 160);
+    } catch (e) {
+      toast('无法开始整理：' + e.message, 'error', 8500);
+    } finally {
+      state.bdmvSubmitBusy = false;
+      if (state.bdmvScan) updateBdmvSelectionUi();
+    }
+  }
+
+  async function pollBdmvJobs() {
+    if (bdmvPolling) return;
+    bdmvPolling = true;
+    try {
+      var data = await api('/api/bdmv/jobs');
+      var jobs = Array.isArray(data.jobs) ? data.jobs : [];
+      var raw = JSON.stringify(jobs);
+      if (raw !== state.bdmvLastRaw) {
+        state.bdmvLastRaw = raw;
+        state.bdmvJobs = jobs;
+        renderBdmvJobs();
+      }
+    } catch (e) { /* the subtitle polling loop reports connection loss */ }
+    finally { bdmvPolling = false; }
+  }
+
+  /* 已结束的原盘整理任务默认折叠成一行摘要，手动展开/收起后记住选择 */
+  var bdmvFoldPrefs = storageGet(KEYS.bdmvFold, {}) || {};
+  var bdmvPrevActive = {};
+  var bdmvSessionExpanded = {};
+  function bdmvJobFolded(j) {
+    if (bdmvIsActive(j)) return false;
+    if (typeof bdmvFoldPrefs[j.id] === 'boolean') return bdmvFoldPrefs[j.id];
+    return !bdmvSessionExpanded[j.id];
+  }
+  function toggleBdmvFold(id) {
+    var jobs = Array.isArray(state.bdmvJobs) ? state.bdmvJobs : [];
+    for (var i = 0; i < jobs.length; i++) {
+      if (jobs[i].id !== id) continue;
+      if (bdmvIsActive(jobs[i])) return;
+      var folded = bdmvJobFolded(jobs[i]);
+      if (folded) bdmvSessionExpanded[id] = true;
+      else delete bdmvSessionExpanded[id];
+      bdmvFoldPrefs[id] = !folded;
+      storageSet(KEYS.bdmvFold, bdmvFoldPrefs);
+      renderBdmvJobs();
+      return;
+    }
+  }
+
+  function renderBdmvJobs() {
+    var block = $('#bdmvJobsBlock'), list = $('#bdmvJobList'), cnt = $('#bdmvJobCount');
+    if (!block || !list) return;
+    var jobs = Array.isArray(state.bdmvJobs) ? state.bdmvJobs : [];
+    block.hidden = jobs.length === 0;
+    if (cnt) cnt.textContent = jobs.length + ' 个任务';
+    if (!jobs.length) { list.innerHTML = ''; bdmvPrevActive = {}; return; }
+    var html = '';
+    var nextActive = {};
+    for (var i = 0; i < jobs.length; i++) {
+      var j = jobs[i];
+      var st = STATUSES.indexOf(j.status) >= 0 ? j.status : 'queued';
+      var pct = Math.max(0, Math.min(100, Number(j.progress) || 0));
+      var active = bdmvIsActive(j);
+      if (active) nextActive[j.id] = true;
+      if (!active && bdmvPrevActive[j.id]) bdmvSessionExpanded[j.id] = true;
+      var folded = bdmvJobFolded(j);
+      var items = Array.isArray(j.items) ? j.items : [];
+      var foldSubCount = Array.isArray(j.subtitle_job_ids) ? j.subtitle_job_ids.length : 0;
+      html += '<article class="bdmv-job status-' + st + (folded ? ' is-folded' : '') + '" data-bdmv-id="' + esc(j.id) + '">' +
+        '<header class="bdmv-job-head' + (active ? '' : ' is-foldable') + '"' + (active ? '' : ' data-fold-id="' + esc(j.id) + '" title="' + (folded ? '点击展开这次整理的详情' : '点击收起这次整理的详情') + '"') + '><div class="bdmv-job-heading"><span class="kicker">BDMV REMUX · ' + esc(String(j.format || '').toUpperCase()) + '</span><h3>' + esc(j.title || '蓝光原盘整理') + '</h3><p title="' + esc(j.output_dir || '') + '">' + esc(j.output_dir || '') + '</p></div><span class="bdmv-status">' + esc(bdmvJobStatusText(j)) + '</span>' +
+        (active ? '' : '<button type="button" class="bdmv-fold" data-bdmv-action="toggle" data-id="' + esc(j.id) + '" aria-expanded="' + (folded ? 'false' : 'true') + '" title="' + (folded ? '展开详情' : '收起详情') + '">' + (folded ? '展开' : '收起') + '<svg aria-hidden="true"><use href="#i-chevron"></use></svg></button>') +
+        '</header>' +
+        '<div class="job-progress"><div class="progress-meta"><div class="progress-copy"><span class="stage-label">' + esc(j.stage_label || '') + '</span><span class="stage-detail">' + esc(j.detail || '') + '</span></div><span class="percent">' + Math.round(pct) + '<small>%</small></span></div><div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(pct) + '"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
+        '<div class="bdmv-job-meta"><span>共 ' + Number(j.total_count || items.length) + ' 集</span><span>已整理 ' + Number(j.done_count || 0) + ' / ' + Number(j.total_count || items.length) + '</span><span>源视频 ' + fmtBytes(j.total_bytes) + '</span>' +
+          (folded && j.after_subtitles ? '<span>' + (foldSubCount ? foldSubCount + ' 个字幕任务' : (j.subtitle_error ? '字幕未提交' : '字幕待提交')) + '</span>' : '') + '</div>';
+      if (j.after_subtitles) {
+        var subIds = Array.isArray(j.subtitle_job_ids) ? j.subtitle_job_ids : [];
+        var subTotal = Number(j.subtitle_total) || subIds.length;
+        var flowText = '';
+        if (subIds.length) flowText = '已提交 ' + subIds.length + (subTotal ? ' / ' + subTotal : '') + ' 个字幕任务';
+        else if (j.subtitle_error) flowText = j.subtitle_error;
+        else if (st === 'done') flowText = '整理完成，正在提交字幕任务…';
+        else if (st === 'cancelled' || st === 'error') flowText = '整理未完成，不提交字幕任务。';
+        else flowText = '整理完成后会自动添加字幕';
+        html += '<div class="bdmv-flow' + (j.subtitle_error ? ' is-warn' : '') + '"><span class="bdmv-flow-mark">' + icon('spark') + '</span><div><strong>' + (j.subtitle_error ? '整理后添加字幕' : '整理后自动字幕') + '</strong><span>' + esc(flowText) + '</span>' + (j.subtitle_error && subIds.length ? '<small>' + esc(j.subtitle_error) + '</small>' : '') + '</div>' + (subIds.length ? '<a class="bdmv-flow-link" href="#queueTitle">查看字幕任务 →</a>' : '') + '</div>';
+      }
+      if (j.error) html += '<div class="job-error"><strong>整理失败</strong>' + esc(j.error) + '</div>';
+      html += '<div class="bdmv-items">';
+      for (var k = 0; k < items.length; k++) {
+        var it = items[k] || {};
+        var ist = STATUSES.indexOf(it.status) >= 0 ? it.status : 'queued';
+        var ipct = Math.max(0, Math.min(100, Number(it.progress) || 0));
+        var stateLabel = ist === 'done' ? '完成 · ' + fmtBytes(it.output_size) : ist === 'running' ? Math.round(ipct) + '%' : ist === 'error' ? '失败' : ist === 'cancelled' ? '已取消' : '等待';
+        html += '<div class="bdmv-item status-' + ist + '"><span class="bdmv-item-label">' + esc(it.label || ('E' + pad2(it.number || k + 1))) + '</span><div class="bdmv-item-main"><div class="bdmv-item-head"><span title="' + esc(it.output || it.path || '') + '">' + esc(basename(it.output || it.source_name || '')) + '</span><em>' + esc(stateLabel) + '</em></div>';
+        if (ist === 'running') html += '<div class="bdmv-item-progress"><i style="width:' + ipct + '%"></i></div>';
+        if (ist === 'error' && it.error) html += '<small class="bdmv-item-error">' + esc(it.error) + '</small>';
+        html += '</div></div>';
+      }
+      html += '</div><footer class="job-foot">';
+      if (active) html += '<button class="foot-btn" type="button" data-bdmv-action="cancel" data-id="' + esc(j.id) + '"' + ((j.stage_label && j.stage_label.indexOf('取消') >= 0) ? ' disabled' : '') + '>' + icon('close') + '取消整理</button>';
+      if (st !== 'queued') html += '<button class="foot-btn" type="button" data-bdmv-action="open-folder" data-id="' + esc(j.id) + '">' + icon('folder') + '打开输出文件夹</button>';
+      if (!active) html += '<button class="foot-btn danger" type="button" data-bdmv-action="delete" data-id="' + esc(j.id) + '">' + icon('trash') + '移除记录</button>';
+      html += '</footer></article>';
+    }
+    list.innerHTML = html;
+    bdmvPrevActive = nextActive;
+  }
+
+  async function cancelBdmvJob(id, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      var data = await api('/api/bdmv/jobs/' + encodeURIComponent(id) + '/cancel', { method: 'POST', body: {} });
+      toast(data.status === 'cancelled' ? '已取消排队中的整理任务。' : '已请求取消，正在停止 FFmpeg…', 'info', 3500);
+      await pollBdmvJobs();
+    } catch (e) {
+      toast('无法取消整理任务：' + e.message, 'error', 7000);
+      if (btn) btn.disabled = false;
+    }
+  }
+  async function openBdmvFolder(id) {
+    try { await api('/api/bdmv/jobs/' + encodeURIComponent(id) + '/open-folder', { method: 'POST', body: {} }); }
+    catch (e) { toast('无法打开输出文件夹：' + e.message, 'error', 7000); }
+  }
+  async function deleteBdmvJob(id) {
+    if (!window.confirm('从列表移除这条整理记录？已生成的视频文件不会被删除。')) return;
+    try {
+      await api('/api/bdmv/jobs/' + encodeURIComponent(id), { method: 'DELETE' });
+      toast('已移除整理记录，输出文件仍然保留。', 'success', 2600);
+      await pollBdmvJobs();
+    } catch (e) { toast('无法移除整理记录：' + e.message, 'error', 7000); }
+  }
+
   /* ---------------- event wiring ---------------- */
   function bindEvents() {
     $('#pickBtn').addEventListener('click', pickVideos);
@@ -1196,16 +1641,44 @@
     $('#setGlossary').addEventListener('input', readSettingsFromForm);
     $('#setPreferFansub').addEventListener('change', function () {
       readSettingsFromForm();
+      if (state.settings.subtitle_mode === 'auto' && !state.settings.translate) {
+        $('#setTranslate').checked = true;
+        state.settings.translate = true;
+        storageSet(KEYS.settings, state.settings);
+        toast('已自动开启本地 AI 翻译：在线字幕未命中时也会生成中文字幕。', 'success', 4500);
+      }
+      updateTranslateUI();
       updateSubtitleModeUI();
     });
-    $('#setOnlineSearch').addEventListener('change', function () {
+    $('#onlineSourceList').addEventListener('change', function (e) {
+      var box = e.target.closest('input[data-online-check]');
+      if (!box) return;
       readSettingsFromForm();
+      renderOnlineSources();
       updateSubtitleModeUI();
+      updateStartState();
+    });
+    $('#onlineSourceList').addEventListener('click', function (e) {
+      var mv = e.target.closest('button[data-online-move]');
+      if (!mv || mv.disabled) return;
+      var key = mv.getAttribute('data-online-key');
+      var list = normalizeOnlineSources(state.settings.online_subtitle_sources);
+      var i = list.indexOf(key), step = Number(mv.getAttribute('data-online-move')) || 0, k = i + step;
+      if (i < 0 || k < 0 || k >= list.length) return;
+      var tmp = list[i]; list[i] = list[k]; list[k] = tmp;
+      state.settings.online_subtitle_sources = list;
+      state.settings.online_subtitle_search = list.length > 0;
+      storageSet(KEYS.settings, state.settings);
+      renderOnlineSources();
+      updateSubtitleModeUI();
+      updateStartState();
+      toast('在线字幕源优先级：' + onlineSourcesText(list), 'info', 3000);
     });
     $('#setTranslate').addEventListener('change', function () {
       state.settings.translate = $('#setTranslate').checked;
       storageSet(KEYS.settings, state.settings);
       updateTranslateUI();
+      updateBdmvSelectionUi();
     });
     $('#modelTierGrid').addEventListener('click', function (e) {
       var btn = e.target.closest('button[data-action]');
@@ -1214,6 +1687,47 @@
       else if (btn.getAttribute('data-action') === 'pull-tier-model') pullModel(btn.getAttribute('data-model'), btn);
     });
     $('#pullTypedModel').addEventListener('click', function () { pullTypedModel(this); });
+
+    $('#pickBdmvBtn').addEventListener('click', pickBdmvFolder);
+    $('#bdmvScanBtn').addEventListener('click', function () { scanBdmv(); });
+    $('#bdmvClearScan').addEventListener('click', clearBdmvScan);
+    $('#bdmvStartBtn').addEventListener('click', startBdmvJobs);
+    $('#bdmvFormat').addEventListener('change', updateBdmvSelectionUi);
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="bdmvAfterMode"]'), function (radio) {
+      radio.addEventListener('change', function () {
+        if (bdmvAfterMode() === 'subtitles') enableBdmvTranslation();
+        updateBdmvSelectionUi();
+      });
+    });
+    $('#bdmvPathInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); scanBdmv(); }
+    });
+    $('#bdmvEpisodes').addEventListener('change', function (e) {
+      var box = e.target.closest('input[data-bdmv-episode]');
+      if (!box || !state.bdmvScan) return;
+      var idx = Number(box.getAttribute('data-bdmv-episode'));
+      var ep = (state.bdmvScan.episodes || [])[idx];
+      if (!ep) return;
+      ep.selected = box.checked;
+      var lab = box.closest('.bdmv-episode');
+      if (lab) lab.classList.toggle('is-selected', box.checked);
+      updateBdmvSelectionUi();
+    });
+    $('#bdmvJobList').addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-bdmv-action]');
+      if (btn && btn.disabled) return;
+      if (btn) {
+        var action = btn.getAttribute('data-bdmv-action');
+        var id = btn.getAttribute('data-id');
+        if (action === 'cancel') cancelBdmvJob(id, btn);
+        else if (action === 'open-folder') openBdmvFolder(id);
+        else if (action === 'delete') deleteBdmvJob(id);
+        else if (action === 'toggle') toggleBdmvFold(id);
+        return;
+      }
+      var head = e.target.closest('.bdmv-job-head.is-foldable');
+      if (head) toggleBdmvFold(head.getAttribute('data-fold-id'));
+    });
 
     $('#draftList').addEventListener('click', function (e) {
       var btn = e.target.closest('[data-action]');
@@ -1272,6 +1786,7 @@
       else if (action === 'cancel-job') cancelJob(id);
       else if (action === 'open-folder') openFolder(id, btn);
       else if (action === 'retry-job') retryJob(id, btn);
+      else if (action === 'translate-job') translateJob(id, btn);
       else if (action === 'delete-job') deleteJob(id);
       else if (action === 'post') postProcess(id, btn.getAttribute('data-key'), btn);
     }
@@ -1294,7 +1809,7 @@
     loadPersisted();
     $('#setTranslate').checked = state.settings.translate !== false;
     $('#setPreferFansub').checked = state.settings.subtitle_mode !== 'local';
-    $('#setOnlineSearch').checked = state.settings.online_subtitle_search !== false;
+    renderOnlineSources();
     $('#setOllamaModel').value = state.settings.ollama_model || '';
     $('#setGlossary').value = state.settings.glossary || '';
     $('#setOutputMode').value = state.settings.output_mode || 'subtitles';
@@ -1304,14 +1819,16 @@
     updateTranslateUI();
     updateSubtitleModeUI();
     updateTargetLanguageUI();
+    updateBdmvAfterUi();
     bindEvents();
+    renderBdmvScan();
     renderDrafts();
     state.drafts.slice().forEach(probeDraft);
-    await Promise.all([fetchStatus(false, true), pollJobs()]);
-    setInterval(function () { pollJobs(); }, 1200);
+    await Promise.all([fetchStatus(false, true), pollJobs(), pollBdmvJobs()]);
+    setInterval(function () { pollJobs(); pollBdmvJobs(); }, 1200);
     setInterval(function () { if (!document.hidden) fetchStatus(false, true); }, 30000);
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) { pollJobs(); fetchStatus(false, true); }
+      if (!document.hidden) { pollJobs(); pollBdmvJobs(); fetchStatus(false, true); }
     });
   }
 

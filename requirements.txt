@@ -1,5 +1,5 @@
 # 字幕工坊 · CINESUB STUDIO
-# 本版在 Windows + Python 3.14 环境安装并验证的依赖；支持 NVIDIA GPU 加速，也可回退 CPU。
+# Windows + Python 3.14 依赖清单（NVIDIA GPU 可选，无 CUDA 时回退 CPU）。
 # 安装：.venv\Scripts\python.exe -m pip install -r requirements.txt
 anyio==4.16.0
 av==19.1.0

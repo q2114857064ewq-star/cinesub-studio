@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#090b0f">
   <title>字幕工坊 · CINESUB STUDIO</title>
-   <link rel="stylesheet" href="/static/app.css?v=2.2.0">
+   <link rel="stylesheet" href="/static/app.css?v=2.6.1">
 </head>
 <body>
 <svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
@@ -30,6 +30,7 @@
   <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M13 17h6"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.2"/><path d="M16 16l4.3 4.3"/></symbol>
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4"/><path d="M12 8v4l3 2"/></symbol>
+  <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3v3M21 12h-3M12 21v-3M3 12h3"/></symbol>
 </svg>
 
 <div class="ambient" aria-hidden="true">
@@ -106,6 +107,61 @@
         </div>
       </section>
 
+      <details class="panel bdmv-panel" id="bdmvPanel">
+        <summary class="bdmv-summary">
+          <span class="bdmv-summary-icon" aria-hidden="true"><svg><use href="#i-disc"></use></svg></span>
+          <span class="bdmv-summary-copy">
+            <span class="kicker">01B / BLU-RAY</span>
+            <strong>蓝光原盘整理 <em>BDMV → MKV / MP4</em></strong>
+            <small>把解压后的蓝光原盘文件夹整理成单集 MKV 或 MP4：自动筛选正片，按卷与流顺序编号，原盘不动。</small>
+          </span>
+          <span class="bdmv-summary-cta">展开 <svg aria-hidden="true"><use href="#i-chevron"></use></svg></span>
+        </summary>
+        <div class="bdmv-body">
+          <p class="bdmv-lead">选择解压后的蓝光文件夹（内含 <code>BDMV/STREAM</code>）。自动筛出 ≥10 分钟的正片流，跳过花絮、菜单等短视频。<strong>MKV</strong>：视频原样复制，PCM 音轨无损转 FLAC；<strong>MP4</strong>：视频复制，音轨转 AAC，适合兼容播放与分享。</p>
+          <div class="bdmv-pick">
+            <button class="btn btn-ghost" id="pickBdmvBtn" type="button"><svg><use href="#i-disc"></use></svg>选择原盘文件夹</button>
+            <div class="bdmv-path-wrap">
+              <label class="sr-only" for="bdmvPathInput">蓝光原盘文件夹完整路径</label>
+              <input id="bdmvPathInput" type="text" autocomplete="off" spellcheck="false" placeholder="粘贴原盘文件夹完整路径，例如 E:\视频\蓝光原盘">
+              <button class="btn btn-ghost" id="bdmvScanBtn" type="button">扫描正片</button>
+            </div>
+          </div>
+          <p class="bdmv-empty" id="bdmvEmpty">还没有扫描原盘。选择一个带 BDMV/STREAM 的文件夹，或粘贴完整路径后点“扫描正片”。</p>
+          <div class="bdmv-result" id="bdmvScanResult" hidden>
+            <div class="bdmv-result-head">
+              <div><strong id="bdmvScanSummary"></strong><small id="bdmvScanMeta"></small></div>
+              <button class="text-btn" id="bdmvClearScan" type="button">清除扫描</button>
+            </div>
+            <div class="bdmv-episodes" id="bdmvEpisodes" aria-label="候选正片列表"></div>
+            <div class="bdmv-options">
+              <label class="field" for="bdmvFormat"><span>输出格式</span><select id="bdmvFormat"><option value="mkv">MKV · 无损（推荐）</option><option value="mp4">MP4 · 兼容优先</option></select></label>
+              <label class="field" for="bdmvSeriesName"><span>剧集名称</span><input id="bdmvSeriesName" type="text" maxlength="80" autocomplete="off" placeholder="剧集名称"></label>
+              <label class="field bdmv-output-field" for="bdmvOutputDir"><span>输出文件夹</span><input id="bdmvOutputDir" type="text" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <fieldset class="bdmv-after-field">
+              <legend>整理完成后</legend>
+              <div class="bdmv-after-choices">
+                <label class="bdmv-after-choice is-selected" for="bdmvAfterNone">
+                  <input type="radio" id="bdmvAfterNone" name="bdmvAfterMode" value="none" checked>
+                  <span><strong>仅整理视频</strong><small>只生成 MKV / MP4，不提交字幕任务</small></span>
+                </label>
+                <label class="bdmv-after-choice" for="bdmvAfterSubtitles">
+                  <input type="radio" id="bdmvAfterSubtitles" name="bdmvAfterMode" value="subtitles">
+                  <span><strong>整理后直接添加字幕</strong><small>整理成功后，自动用下方「生成设置」为每集成片添加字幕</small></span>
+                </label>
+              </div>
+              <p class="bdmv-after-hint" id="bdmvAfterHint"></p>
+            </fieldset>
+            <p class="bdmv-format-hint" id="bdmvFormatHint"></p>
+            <div class="bdmv-start-row">
+              <span class="bdmv-selection" id="bdmvSelectionNote"></span>
+              <button class="btn btn-gold" id="bdmvStartBtn" type="button"><svg><use href="#i-play"></use></svg><span id="bdmvStartLabel">开始整理</span></button>
+            </div>
+          </div>
+        </div>
+      </details>
+
       <section class="panel settings" aria-labelledby="settingsTitle">
         <header class="panel-head">
           <div><p class="kicker">02 / SETTINGS</p><h2 id="settingsTitle">生成设置</h2></div>
@@ -119,10 +175,10 @@
           </label>
           <div class="policy-copy">
             <div class="policy-title"><strong>优先套用现成字幕组译文</strong><span class="policy-recommend">推荐</span></div>
-            <p>优先搜索射手网(伪) Assrt 的简体中文 / 简日双语字幕，再查同目录、<code>data\subtitle_library</code> 和内封字幕。找到后自动对齐时间轴并直接套用，跳过语音识别与机器翻译；没有可用字幕时，才用本地 Whisper + Ollama。</p>
-            <label class="online-opt" for="setOnlineSearch"><input type="checkbox" id="setOnlineSearch" checked><span>在线首选源：射手网(伪) Assrt</span></label>
-            <small class="online-privacy">联网搜索只发送片名关键词，不上传音视频。在线字幕仅供个人学习与本地字幕制作，请勿商用；版权归字幕组与原作者所有。</small>
-            <small id="fansubPolicyHint">当前：先查射手网(伪) Assrt 在线首选源，再查本机字幕库；缺失时本地 AI 兜底</small>
+            <p>优先按你设置的顺序搜索在线字幕源（默认 迅雷字幕 → 射手网(伪) Assrt）。一家没命中会自动试下一家，然后查同目录、<code>data\subtitle_library</code> 和内封字幕；找到后自动对齐时间轴并直接套用，跳过语音识别与机器翻译。都没有才用本地 Whisper + Ollama。</p>
+            <div class="online-sources" id="onlineSourceList" aria-label="在线字幕源优先级"></div>
+            <small class="online-privacy">联网搜索只发送片名和集数等关键词，不上传音视频。在线字幕仅供个人学习与本地字幕制作，请勿商用；版权归字幕组与原作者所有。</small>
+            <small id="fansubPolicyHint">当前：先查迅雷字幕 → 射手网(伪) Assrt（逐级回退），再查本机字幕库；缺失时本地 AI 兜底</small>
           </div>
         </div>
 
@@ -210,6 +266,14 @@
         <span class="counter" id="jobCount">0 个任务</span>
       </header>
 
+      <section class="bdmv-jobs-block" id="bdmvJobsBlock" hidden aria-labelledby="bdmvJobsTitle">
+        <header class="queue-head">
+          <div><p class="kicker">04 / REMUX</p><h2 id="bdmvJobsTitle">原盘整理任务</h2></div>
+          <span class="counter" id="bdmvJobCount">0 个任务</span>
+        </header>
+        <div class="queue" id="bdmvJobList" aria-live="polite"></div>
+      </section>
+
       <div class="queue" id="jobList" aria-live="polite"></div>
 
       <section class="history-panel" id="historyPanel" hidden aria-label="往期字幕记录">
@@ -252,37 +316,38 @@
   </div>
 
   <footer class="page-foot">
-    <span>字幕工坊 · CINESUB STUDIO <b>v2.2</b></span>
-    <span>127.0.0.1 本地服务　·　Assrt 在线首选源 → 本机字幕库 → Whisper + Ollama</span>
+    <span>字幕工坊 · CINESUB STUDIO <b>v2.6.1</b></span>
+    <span>127.0.0.1 本地服务　·　迅雷字幕 / 射手网(伪) 按顺序回退 → 本机字幕库 → Whisper + Ollama</span>
   </footer>
 </main>
 
 <dialog id="helpDialog" class="help-dialog" aria-labelledby="helpTitle">
   <div class="modal-inner">
     <header class="modal-head">
-      <div><p class="kicker">QUICK GUIDE · v2.2</p><h2 id="helpTitle">三步，得到一份好字幕</h2></div>
+      <div><p class="kicker">QUICK GUIDE · v2.6.1</p><h2 id="helpTitle">三步，得到一份好字幕</h2></div>
       <button class="round-btn" id="closeHelp" type="button" aria-label="关闭使用说明"><svg><use href="#i-close"></use></svg></button>
     </header>
     <ol class="help-steps">
       <li><span>01</span><div><strong>添加影片或整个剧集文件夹</strong><p>点击“选择影视文件”可多选；“选择剧集文件夹”会扫描该文件夹顶层的视频（不递归，自动跳过 EXTRA 等子文件夹）。同批剧集沿用同一次选中的字幕组，字幕来源会写在任务卡和来源说明里。若一部影片有多条音轨，在片单里确认选中的是对白音轨——评论音轨默认会跳过。</p></div></li>
-      <li><span>02</span><div><strong>选好语言、模型和成品方式，再生成</strong><p>保持“优先套用现成字幕组译文”开启，在线首选源默认会先搜索射手网(伪) Assrt（只发送片名关键词）；不想联网也可以取消“在线首选源”，只查本机字幕库。选择翻译语言（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Español / Français / Deutsch / Русский）。翻译模型可按显存档位选择或直接输入自定义 Ollama 模型名后下载。成品方式可提前设为仅字幕、自动无损封装或自动硬压；现在没选也没关系，字幕完成后仍可在任务卡里选择。</p></div></li>
+      <li><span>02</span><div><strong>选好语言、模型和成品方式，再生成</strong><p>保持“优先套用现成字幕组译文”开启，默认按 迅雷字幕 → 射手网(伪) Assrt 的顺序搜索在线字幕；可以勾选/取消来源，也可以用 ↑ ↓ 调整优先级，排在前面的没命中会自动试下一个。也可以取消全部在线源，只查本机字幕库与内封字幕。选择翻译语言（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Español / Français / Deutsch / Русский）。翻译模型可按显存档位选择或直接输入自定义 Ollama 模型名后下载。成品方式可提前设为仅字幕、自动无损封装或自动硬压；现在没选也没关系，字幕完成后仍可在任务卡里选择。</p></div></li>
       <li><span>03</span><div><strong>下载文件包或直接做成片</strong><p>字幕会保存到原视频文件夹内的“字幕工坊”子文件夹，任务卡可逐个下载 SRT / ASS、来源说明 TXT，或一键下载“打包下载字幕 ZIP”。想要可开关的字幕轨，选“无损封装 MKV”；想分享一个直接带字幕的视频，选“硬压 MP4”。</p></div></li>
     </ol>
     <div class="help-grid">
-      <div><h4>字幕来源标注</h4><p>字幕来源会注明字幕组名与来源备注，并写入任务的来源说明 TXT；来自在线首选源的还会标出“· 射手网(伪) Assrt”、条目编号和条目页面。用在线源前请确认你已留意其版权提示，字幕仅供个人学习，不要商用。本地 AI 则注明 Whisper + Ollama。每批第一集选中的字幕组会优先沿用到后面的集数。</p></div>
+      <div><h4>字幕来源标注</h4><p>字幕来源会注明字幕组名与来源备注，并写入任务的来源说明 TXT；来自迅雷字幕或射手网(伪) Assrt 的会注明具体来源及条目信息。用在线源前请确认你已留意其版权提示，字幕仅供个人学习，不要商用。本地 AI 则注明 Whisper + Ollama。每批第一集选中的字幕组会优先沿用到后面的集数。</p></div>
       <div><h4>手动添加字幕并校正</h4><p>每部影片的片单卡片上都有“添加已有字幕”。选择已有的 SRT / ASS / SSA / VTT 字幕，会优先用 alass 自动校正时间轴后套用、嵌入和导出。手动字幕不可用时任务会明确报错，不会悄悄改用 AI。</p></div>
       <div><h4>文件在哪里与文件包</h4><p>输出写到视频所在文件夹内的 <code>字幕工坊</code> 子文件夹，文件形如 <code>影片.subtitle-studio.zh.srt</code>；不可写时改存到应用的 data\exports 目录。套用字幕组译文时还会保留带特效的 <code>.fansub.ass</code> 和 <code>.source-info.txt</code>。任务卡的“打包下载字幕 ZIP”会把全部字幕打包成一个压缩包。</p></div>
       <div><h4>硬压提示</h4><p>硬压会重编码画面，耗时取决于片长；可提前在“成品方式”中选自动硬压。HDR / 10-bit 原片建议用无损封装，避免画面色彩被转换。</p></div>
-      <div><h4>恢复与取消 / 显存档位</h4><p>识别或翻译时可以点任务里的“取消”。失败或取消后若已保留字幕结果，可点“继续生成”从当前阶段继续。翻译模型有四档：8 GB 轻量（qwen3:8b-q4_K_M）、16 GB 均衡（qwen3.8:27b，16 GB 推荐）、24 GB 进阶（qwen3:32b-q4_K_M）、32 GB 旗舰（qwen3.8:27b-q8_0）；也可自行输入模型名下载切换。</p></div>
-      <div><h4>翻译语言与跳过规则</h4><p>目标语言选简体中文时，优先套用现成中文字幕组译文；选繁體中文或其他语言时，会跳过现成中文字幕并改用本地 Whisper + Ollama 翻译。纯原文（关闭本地 AI 翻译）时只生成原文字幕。完整的安装、排错与文件包说明在随软件发布的 README。</p></div>
+      <div><h4>恢复与取消 / 显存档位</h4><p>识别或翻译时可以点任务里的“取消”。失败或取消后若已保留字幕结果，可点“继续生成”从当前阶段继续。翻译模型有四档：8 GB 轻量（qwen3:8b-q4_K_M）、16 GB 均衡（qwen3.8:27b，本机默认）、24 GB 进阶（qwen3:32b-q4_K_M）、32 GB 旗舰（qwen3.8:27b-q8_0）；也可自行输入模型名下载切换。</p></div>
+      <div><h4>翻译语言与跳过规则</h4><p>目标语言选简体中文时，优先套用现成中文字幕组译文；选繁體中文或其他语言时，会跳过现成中文字幕并改用本地 Whisper + Ollama 翻译。如果仍优先套用现成字幕却关闭本地 AI 翻译，应用会阻止开始或自动开启翻译，避免在线字幕未命中时只剩原文。若只想转写原文，请同时关闭“优先套用现成字幕组译文”，只使用本地 Whisper 识别。完整的安装、排错与文件包说明在随软件发布的 README。</p></div>
       <div><h4>往期记录与搜索</h4><p>任务完成后，主区只保留正在处理的任务和最近完成的一条，其他往期任务折叠到“往期记录”。展开往期记录后，可以按片名、字幕来源、语言、文件名、来源备注，甚至字幕译文里的词搜索；点击一条记录即可查看它的字幕、下载文件和成片操作。</p></div>
-      <div><h4>在线首选源怎么工作</h4><p>开启“在线首选源”且目标是简体中文时，任务会先向射手网(伪) Assrt 发送片名关键词搜索字幕包，下载到本机 data\subtitle_library\assrt 缓存，自动解压、评分并选最合适的字幕组译文，再用 alass 对齐。只发送文字关键词，不上传任何视频或音频；缓存后可在界面取消在线搜索，只使用本机字幕库。网络失败或没有合适结果时会自动继续本机库，再没有才回退本地 AI。在线字幕的版权归字幕组与原作者，仅供个人学习，请勿商用或再分发。</p></div>
+      <div><h4>在线字幕源怎么工作</h4><p>开启“优先套用现成字幕组译文”且目标是简体中文时，会按你排好的优先级逐个查询。迅雷字幕按片名+集数查询公开字幕索引并直接下载单条字幕；射手网(伪) Assrt 按关键词查找字幕包，下载到本机 data\subtitle_library 缓存后解压、评分挑选。排第一的失败、超时或没有合适结果时自动试下一个；全部没命中才查本机字幕库与内封，再没有才回退本地 Whisper + Ollama。只发送文字关键词，不上传任何视频或音频。在线字幕版权归字幕组与原作者，仅供个人学习，请勿商用或再分发。</p></div>
+      <div><h4>蓝光原盘（BDMV）整理</h4><p>展开片单下方的“蓝光原盘整理”，选择解压后的蓝光文件夹（包含 BDMV/STREAM）。工具自动筛选不少于 10 分钟的正片并连续编号，花絮、菜单等短视频不列入。可输出 MKV（视频原样复制，PCM 音轨无损转 FLAC，复制字幕）或 MP4（视频复制，音轨转 AAC，兼容性优先）。产物写到 <code>字幕工坊\BDMV整理</code>，不改原盘；进度、取消与打开输出文件夹在右侧“原盘整理任务”。提交前可选“仅整理视频”，或“整理后直接添加字幕”：后者会在每集整理成功后，自动把成片交给下方「生成设置」里的字幕来源、翻译语言与成品方式继续处理。</p><p>v2.6.1 起，整理完成、失败或取消的任务在右侧默认折叠成一行摘要（剧名、状态、输出目录、共几集已整理几集、字幕任务数，以及打开输出文件夹/移除记录）；点“展开”或直接点标题行查看进度、整理后字幕流程与逐集列表，再点“收起”收回。整理中、排队中的任务始终展开。</p></div>
     </div>
     <footer class="modal-foot"><button class="btn btn-gold" id="helpOk" type="button">开始做字幕</button></footer>
   </div>
 </dialog>
 
 <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="false"></div>
-<script src="/static/app.js?v=2.2.0" defer></script>
+<script src="/static/app.js?v=2.6.1" defer></script>
 </body>
 </html>
