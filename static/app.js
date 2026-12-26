@@ -1640,6 +1640,10 @@ function bdmvJobTime(j) { return j.finished_at || j.updated_at || j.created_at |
     if (!block || !list) return;
     var jobs = Array.isArray(state.bdmvJobs) ? state.bdmvJobs : [];
     block.hidden = jobs.length === 0;
+    var remuxCol = block.closest('.remux-col');
+    if (remuxCol) remuxCol.hidden = jobs.length === 0;
+    var workArea = document.querySelector('.workspace');
+    if (workArea) workArea.classList.toggle('has-remux', jobs.length > 0);
     if (cnt) cnt.textContent = jobs.length + ' 个任务';
     if (!jobs.length) {
       list.innerHTML = '';
